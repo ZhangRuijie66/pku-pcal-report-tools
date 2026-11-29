@@ -299,7 +299,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     rb.para('蔗糖（AR）；盐酸（AR，约 6、5、4、3、2 mol·dm^{-3}）；去离子水。')
 
     rb.heading('2.2 实验内容', 2)
-    rb.para('（1）旋光仪校准与机器学习模型训练。打开旋光仪、电机控制盒和软件，'
+    rb.para('（1）旋光仪校准与机器学习模型训练。打开旋光仪、电机控制盒和测量软件，'
             '连接串口与相机，锁定圆形识别区域。将盛有去离子水的旋光管放入旋光仪，'
             '分别录制“明暗明”和“暗明暗”三分视场的视频作为训练集，训练二元分类模型，'
             '并自动寻找旋光零点。')
@@ -310,8 +310,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             '用 25 mL 移液管移取 25 mL 于 100 mL 锥形瓶中，与另一份 25 mL 盐酸'
             '同时置于恒温水浴中恒温。恒温后把盐酸倒入蔗糖溶液，'
             '在盐酸流入一半时点击“开始计时”，全部加入后迅速摇匀并转移至旋光管，'
-            '点击“开始跟踪”，软件按设定的步进角自动记录时间与旋光度。'
-            '达到设定采样点数后自动停止并保存 xlsx 文件。')
+            '点击“开始跟踪”，测量软件按设定的步进角自动记录时间与旋光度。'
+            '达到设定采样点数后自动停止并保存数据文件。')
     rb.para([
         '（4）改变盐酸浓度。分别用约 6、5、4、3、2 mol·dm^{-3} 的盐酸重复上述动态测量，'
         '得到 ' + str(len(groups)) + ' 组动力学曲线。所有测量结束后，'
@@ -444,7 +444,7 @@ def _sec_order(rb, analysis, groups, order, png_at, png_order, num):
     rb.para([
         '不同盐酸浓度下测得的 ', ('t', 'α_{t}', ITALIC), '–',
         ('t', 't', ITALIC), ' 数据见%s，曲线如图%d所示。'
-        '表中只列出每组的一部分数据点；完整的 xlsx 原始数据保存在工具的数据文件中。'
+        '表中只列出每组的一部分数据点，完整数据见实验原始记录。'
         % (tbl_desc, fig),
     ])
     for chunk in chunks:
@@ -568,7 +568,7 @@ def _alpha_t_table(rb, groups, labels, num):
             if i < len(pts):
                 row += [k(pts[i][0], 3), k(pts[i][1], 4)]
             else:
-                row += ['', '']
+                row += ['—', '—']    # 该组测点较少：留空会被当成漏写一列
         rows.append(row)
     rb.caption('表%d  %s 盐酸下动力学测量的旋光度–时间数据'
                % (num.t(), '、'.join(labels)))
@@ -674,8 +674,7 @@ def _sec_first_order(rb, analysis, groups, png, num):
             ('t', 'R^{2}', ITALIC), ' 最低（%s），%s'
             % (k(worst_r2, 4), spread),
             '这可能与该组反应较快、初始读数偏低以及反应后期可能偏离一级有关；'
-            '若该组某些数据点明显偏离，可在界面中把这些点的序号填入“剔除”框，'
-            '重新拟合后再生成报告。',
+            '若个别数据点明显偏离线性区间，应予以剔除并重新拟合。',
         ])
     excluded = [g for g in groups if g['exclude']]
     if excluded:
@@ -905,10 +904,10 @@ def _sec_discussion(rb, analysis):
     rb.heading('4.2.1 模型训练与零点', 3)
     rb.para(['数智旋光仪用机器学习模型识别三分视场的明暗状态，模型训练质量直接影响'
              '旋光零点和每个数据点的判断。若训练集中混入少量坏帧，'
-             '软件找到的零点可能偏离均匀暗场，使整条 ', ('t', 'α', ITALIC),
+             '测量软件找到的零点可能偏离均匀暗场，使整条 ', ('t', 'α', ITALIC),
              '–', ('t', 't', ITALIC), ' 曲线平移。'
              '本次实验发现，只用自己录制的视频训练时零点更稳定；'
-             '也可以手动找到均匀暗场，记住它与软件零点的偏差，'
+             '也可以手动找到均匀暗场，记住它与测量软件零点的偏差，'
              '每次测量前把电机转到该角度，相当于人工校正零点。'])
     fastest = max(groups, key=lambda g: g['k1'] if np.isfinite(g['k1']) else -1) \
         if groups else None

@@ -329,7 +329,7 @@ def _sec_integral(rb, analysis, fit, ex, params_png):
                 ('t', ' 及积分溶解热 '), ('t', 'Q_{s}', ITALIC)], 3)
     rb.para([
         '本次实验的 ', ('t', 'Δ Q', ITALIC),
-        ' 用软件进行计算，其计算细节在 3.2.2 节列出手动复算，两者一致。'
+        ' 用课程软件进行计算，其计算细节在 3.2.2 节列出手动复算，两者一致。'
         '此处仅对一些参数进行说明。',
     ])
     rb.para([
@@ -344,7 +344,7 @@ def _sec_integral(rb, analysis, fit, ex, params_png):
             '数据点进行拟合。以第%d组实验为例，各参数的选取如图2所示。' % ex['index'])
     rb.figure(params_png, caption='图2  第%d组实验各参数的选取' % ex['index'], width_cm=14.5)
     rb.para([
-        '由图2可读出，软件计算的第%d组实验的吸热为 ' % ex['index'],
+        '由图2可读出，课程软件给出的第%d组实验的吸热为 ' % ex['index'],
         ('t', 'Δ Q', ITALIC), ('t', ' = %.4f kJ。' % (ex['Q'] / 1000)),
     ])
     rb.para([
@@ -373,7 +373,7 @@ def _sec_manual(rb, ex, reyn_png, sw_png):
     rb.heading([('t', '3.2.2 第%d次实验溶解过程 ' % ex['index']),
                 ('t', 'Δ Q', ITALIC), ('t', ' 的手动计算')], 3)
     rb.para([
-        '为了验证软件计算结果的合理性，同时为了说明 ',
+        '为了验证课程软件计算结果的合理性，同时为了说明 ',
         ('t', 'Δ Q', ITALIC),
         ' 的计算细节，此处以第%d组数据为例，手动计算该实验的 ' % ex['index'],
         ('t', 'Δ Q', ITALIC),
@@ -400,9 +400,9 @@ def _sec_manual(rb, ex, reyn_png, sw_png):
         '垂线，使相应的两个区域面积相等。',
     ])
     if sw_png:
-        rb.figure(sw_png, caption='图3  第%d组实验的雷诺校正（课程软件）' % ex['index'],
+        rb.figure(sw_png, caption='图3  课程软件导出的第%d组实验雷诺校正图' % ex['index'],
                   width_cm=13.5)
-    rb.figure(reyn_png, caption='图4  第%d组实验的雷诺校正（本报告程序复算）' % ex['index'],
+    rb.figure(reyn_png, caption='图4  第%d组实验的雷诺校正（手动复算）' % ex['index'],
               width_cm=13.5)
     rb.para('数据处理的结果如下，首先是三条拟合直线方程：')
     f1, f2, f3 = ex['fit1'], ex['fit2'], ex['fit3']
@@ -440,8 +440,8 @@ def _sec_manual(rb, ex, reyn_png, sw_png):
                 % (k(ex['Q_elec'] / 1000, 4), k(ex['dT_diss'], 4),
                    k(ex['dT_heat'], 4), ex['Q'] / 1000))
     if ex.get('software_Q_kJ'):
-        rb.para('计算结果表明，手动计算结果 %.4f kJ 与软件计算结果 %.4f kJ 一致，'
-                '说明软件计算值是可靠的。' % (ex['Q'] / 1000, ex['software_Q_kJ']))
+        rb.para('计算结果表明，手动计算结果 %.4f kJ 与课程软件结果 %.4f kJ 一致，'
+                '说明课程软件的数据处理值是可靠的。' % (ex['Q'] / 1000, ex['software_Q_kJ']))
     rb.blank()
 
 
@@ -912,7 +912,7 @@ def _sec_error_sources(rb, analysis, fit, cfg, lit, sub_label):
             ('t', 'Q_{s}^{0}', ITALIC),
             ('t', ' = (%s) kJ·mol⁻¹，相对不确定度 %s%%。'
                   % (pm(Qs0, s_rand), pct(s_rand / abs(Qs0) * 100 if Qs0 else 0.0))),
-            '若要进一步判断系统误差，需在界面“手册值”一栏填入文献值后重新生成。',
+            '若要进一步判断系统误差，还需以手册文献值作对照。',
         ])
 
     # ---- 系统项逐条定性 + 量级估计

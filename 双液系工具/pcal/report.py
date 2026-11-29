@@ -363,7 +363,7 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no):
 
     # ---- 3.1.4 剔除后的工作曲线
     rb.heading('3.1.4 剔除离群点后的工作曲线', 3)
-    rb.para('将上述离群点剔除（在界面中按序号剔除即可）后重新进行二次拟合，'
+    rb.para('将上述离群点剔除后重新进行二次拟合，'
             '结果如图%d所示。' % fig_no)
     rb.figure(png_refit, caption='图%d  剔除离群点后的折射率-%s回归曲线'
               % (fig_no, x_name), width_cm=11.5)

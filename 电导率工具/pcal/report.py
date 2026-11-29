@@ -711,7 +711,7 @@ def _sec_weak_skipped(rb, an):
              '组合无法完成，故 HAc 的极限摩尔电导率、'
              '两种方法的电离平衡常数以及后续的讨论均从略。'
              % ('、'.join(missing) if missing else '部分物种')])
-    rb.para('补齐上述物种的测量数据后重新生成报告，本节的全部内容会自动恢复。')
+    rb.para('待补齐上述物种的测量数据后，本节的全部内容即可完善。')
     if an.warnings:
         rb.para(['本次计算过程记录的提示：' + '；'.join(an.warnings[:6]) + '。'])
 
@@ -1075,7 +1075,7 @@ def _sec_error_budget(rb, an):
         rb.para(['本节本应对最终量 ', ('t', 'K^{⊖}', ITALIC),
                  ' 作误差来源分解，但'])
         rb.para(['；'.join(eb.get('notes') or ['数据不足，无法完成预算']) + '。'])
-        rb.para('补齐数据后重新生成报告，本节会自动给出完整的分项贡献。')
+        rb.para('待补齐数据后，本节即可给出完整的分项贡献。')
         return True
 
     rb.para(['4.1 节讨论的是 ', ('t', 'Λ_{m}^{∞}', ITALIC),

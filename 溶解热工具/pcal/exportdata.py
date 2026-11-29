@@ -101,7 +101,7 @@ RESULT_HEADERS = ['轮次', '名称', 'm2 /g', 'Σm2 /g', 'ΔT_d /K', 'ΔT_h /K'
 
 #: csv 里分隔各张表的标记（第一个单元格等于它，第二个单元格是表名）
 SECTION_MARK = '#工作表'
-CSV_BANNER = '# 溶解热数据表：本工具导出，可在界面上「回读数据表」整表读回'
+CSV_BANNER = '# 溶解热数据表（原始读数与实验条件，可整表读回继续处理）'
 
 POINT_TEXT = {'file': '课程软件 dissolution.csv 记录的取点',
               'auto': '按曲线自动寻点'}
