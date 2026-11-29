@@ -84,6 +84,17 @@ function fillData(d) {
   });
 }
 
+/* 默认当前数据是**空表**（服务器不再自动载入示例），所以「一格读数都没有」
+ * 是首屏的正常状态。空表也要能渲染：表格留 1 行空白可填、结果表写「待输入」、
+ * 不许出现 undefined / NaN。 */
+function branchCount(d, key) {
+  const b = (d || {})[key] || {};
+  return ((b.atm || []).length) + ((b.series || []).length);
+}
+function dataIsEmpty(d) {
+  return LIQUIDS.every((key) => branchCount(d, key) === 0);
+}
+
 function readBranch(key) {
   const atm = [];
   document.querySelectorAll('#' + key + 'AtmTable input[data-r]').forEach((inp) => {
@@ -156,8 +167,11 @@ function renderResults(s) {
     const m = s[key];
     const f = m && m.fit;
     if (!f) {
+      const hint = branchCount(s, key) === 0
+        ? '待输入：尚无读数（导入文件 / 载入示例数据 / 手工填写）'
+        : '数据不足（变压系列 + 大气压沸点合计至少 3 个点）';
       return '<tr><td>' + esc(NAME_CN[key]) + '</td><td colspan="7" class="hint">' +
-        '数据不足（变压系列 + 大气压沸点合计至少 3 个点）</td></tr>';
+        hint + '</td></tr>';
     }
     return '<tr><td>' + esc(NAME_CN[key]) + '</td>' +
       '<td>' + num(f.A / 1e3, 3) + ' ± ' + num(f.sigma_A / 1e3, 3) + '×10³</td>' +
@@ -241,7 +255,10 @@ function renderState(s) {
   $('dataFile').textContent = s.data_file || '';
   DATA_DIR = s.data_dir || DATA_DIR || '';
   paintDataDir();
-  setStatus('数据文件：' + (s.data_file || '—'));
+  // 默认是空表（服务器不再自动载入示例），状态栏直接把「待输入」写出来。
+  setStatus(s.has_data === false || dataIsEmpty(s.data)
+    ? '待输入：数据表为空，请导入 xlsx/csv、粘贴读数、手工填写，或点「载入示例数据」'
+    : '数据文件：' + (s.data_file || '—'));
   renderResults(s);
   renderWarnings(s);
   renderRejected(s);

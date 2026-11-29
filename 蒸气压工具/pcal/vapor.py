@@ -77,6 +77,33 @@ def sample_data():
     return {'water': water, 'cyclo': cyclo}
 
 
+# ---------------------------------------------------------------- 空数据
+def empty_data():
+    """空数据形状：键与 :func:`sample_data` / :func:`normalize_data` 齐全，
+    但两支的读数表都是空的。
+
+    服务器在**没有已保存数据文件**时用它当「当前数据」。以前这里回退
+    `sample_data()`，于是网页一打开就把 2025 年那批示例读数显示成自己的数据，
+    用户没留意就导出报告 —— 报告里全是别人的数（见 server._current_data）。
+    示例现在只能由界面上的「载入示例数据」（`GET /api/sample`）显式载入。
+    """
+    return {'water': {'atm': [], 'series': []},
+            'cyclo': {'atm': [], 'series': []}}
+
+
+def is_empty_data(data):
+    """两支的 atm / series 一格读数都没有 → 「尚未录入」。
+
+    非 dict（None、字符串、列表）按空表处理：这种输入本来就没什么可算的，
+    不该把内置示例掺进来。
+    """
+    if not isinstance(data, dict):
+        return True
+    d = normalize_data(data)
+    return not any(d[key][part]
+                   for key in ('water', 'cyclo') for part in ('atm', 'series'))
+
+
 # ---------------------------------------------------------------- 数据解析
 #: 采集软件导出的 csv 第一列是**时间**（`13:27:11.033`、`53:03.0`）。
 #: 《饱和蒸气压实验在线采集操作说明》原话：「每个数据显示的内容为采集时间，

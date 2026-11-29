@@ -115,6 +115,34 @@ def sample_data():
     }
 
 
+# ---------------------------------------------------------------- 空数据
+def empty_data():
+    """空数据形状：键与 sample_data() 齐全，但读数为空、标量留 None。
+
+    服务器在**没有已保存数据文件**时用它作当前数据（经 server._normalize_data
+    清洗后标量会被弹出，交给内核默认值），避免把示例数据当成用户实测读数。
+    与前端 app.js 里 clearAll() 构造的形状一致。
+    """
+    return {
+        'temperature_bubble': None,
+        'temperature_plate': None,
+        'gamma_water': None,
+        'sigma_read': None,
+        'sigma_plate': None,
+        'zero': {'left': [], 'right': []},
+        'water_bubble': {'left': [], 'right': []},
+        'bubble': [],
+        'water_plate': [],
+        'plate': [],
+    }
+
+
+def is_empty_data(data):
+    """两种方法的数据行都没有 → 视为「尚未录入」。"""
+    d = data or {}
+    return not (d.get('bubble') or d.get('plate'))
+
+
 # ---------------------------------------------------------------- 文本/CSV
 def parse_numeric_rows(text):
     """把 CSV / TSV / 空格分隔的表格解析成 float 行；自动跳过表头和空行。"""

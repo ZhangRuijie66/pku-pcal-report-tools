@@ -177,8 +177,14 @@ def _num(v, default=None):
 
 
 def _normalize_data(data):
+    """把磁盘/前端来的数据规整成内核需要的形状。
+
+    非 dict（文件读不出来、body 里没带 data、半截 JSON）→ **空结构**，
+    不再是示例数据：内置示例是「2025 年别人的读数」，悄悄当成用户的
+    数据来算，报告里的数字就全是假的。
+    """
     if not isinstance(data, dict):
-        return kinetics.sample_data()
+        data = {}
 
     def points(vals):
         out = []
@@ -189,7 +195,10 @@ def _normalize_data(data):
                     out.append([t, a])
         return out
 
-    out = dict(data)
+    # 先铺一份空结构的键，再用传入值覆盖 —— 保证任何来源的数据键都齐全，
+    # 「空」只有一种写法（kinetics.empty_data），不会出现有的键有、有的没有。
+    out = dict(kinetics.empty_data())
+    out.update(data)
     for key in ('temperature_c', 'sucrose_stock', 'alpha_inf_measured'):
         if key in out:
             v = _num(out[key])
@@ -230,6 +239,13 @@ def _normalize_data(data):
 
 
 def _current_data():
+    """当前数据：内存 STATE ＞ 已保存的 data/*.json ＞ **空结构**。
+
+    ⚠ 最后一级以前是 ``kinetics.sample_data()``：没有存档时一打开网页就看到
+    2025 年的 5 组示例读数，表格、图、报告里全是别人的数字，而界面上没有任何
+    地方说明这一点。现在默认是空的（键齐全、读数为空），示例数据只能通过
+    「载入示例数据」（GET /api/sample）或导入/手输进来。
+    """
     if STATE.get('data') is not None:
         return STATE['data']
     if os.path.exists(DATA_FILE):
@@ -237,7 +253,19 @@ def _current_data():
             return _normalize_data(load_data(DATA_FILE))
         except (OSError, ValueError):
             pass
-    return kinetics.sample_data()
+    return _normalize_data(None)
+
+
+def _is_blank(data):
+    """一份数据里是否一条读数都没有（标定点与动力学数据点都为空）。
+
+    非 dict（请求体里 data 写成列表/字符串等）也算「没有读数」——
+    后面 `_normalize_data` 会把它规整成空结构，这里不能先 .get 抛 AttributeError。
+    """
+    d = data if isinstance(data, dict) else {}
+    if d.get('calibration'):
+        return False
+    return not any((g.get('data') or []) for g in (d.get('groups') or []))
 
 
 def _analysis(cfg, data=None, force=False):
@@ -372,7 +400,19 @@ def _export(cfg, data):
         return _export_locked(cfg, data)
 
 
+class ReportDataMissing(ValueError):
+    """一条读数都没有却要导出报告。
+
+    这种报告能正常生成（各处印满「—」和空表），看起来像一份做完了的报告，
+    比报错危险得多——所以直接拒绝，让界面回一条 400 + 人能看懂的原因。
+    """
+
+
 def _export_locked(cfg, data):
+    if _is_blank(data if data is not None else _current_data()):
+        raise ReportDataMissing(
+            '当前没有可导出的实验数据（标定读数和动力学数据点都是空的）。'
+            '请先点「载入示例数据」看完整流程，或导入 xlsx/csv、手工输入读数。')
     an = _analysis(cfg, data)
     # 导出报告**不写数据文件**：保存由 /api/data 负责。原来这里会
     # save_data(DATA_FILE, STATE['data'])，于是「载入示例 → 计算 → 一键生成报告」

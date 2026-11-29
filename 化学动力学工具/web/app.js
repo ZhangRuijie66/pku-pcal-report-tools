@@ -43,6 +43,13 @@ function pm(x, u, d = 3) {
   if (u == null || u === '' || isNaN(u) || Number(u) === 0) return num(x, d);
   return num(x, d) + ' ± ' + num(u, d);
 }
+/* ×1000 换算（k₁ 按 10⁻³ s⁻¹ 示出）。
+   ⚠ 必须先判空再乘：算不出来的 k₁ 经 JSON 是 null，而 `null * 1e3 === 0`，
+   直接乘会把「没有结果」印成一个看着正常的 0.000（空分组就是这样）。 */
+function milli(v) {
+  if (v === null || v === undefined || v === '' || isNaN(Number(v))) return null;
+  return Number(v) * 1e3;
+}
 // 标称酸浓度 → c(H⁺) 的换算系数（与后端 acid_ratio_of 的默认值一致）。
 // 界面上可改；这里只负责在没有输入框值时给个显示用的默认。
 function ACID_RATIO() {
@@ -193,6 +200,12 @@ function renderCal() {
       ((DATA.calibration_exclude || []).indexOf(i) >= 0 ? ' checked' : '') + '></td>' +
       '<td><button class="btn mini" data-del-cal="' + i + '">删</button></td></tr>';
   });
+  // 空数据（没有存档时的默认状态）也要说明白，别留一个只有表头的空表，
+  // 让人以为「软件坏了」而不是「我还没填」。
+  if (!rows.length) {
+    html += '<tr><td colspan="6" class="hint">待输入：还没有标定点。用上方' +
+      '「导入标定表」读静态测量，或点「+ 添加一行」手输 c–α。</td></tr>';
+  }
   // 刷新后把 sd 挂回行元素（readCal 从 tr._sd 取），保证来回不丢
   document.querySelectorAll('#calTable tbody tr[data-cal]').forEach((tr) => {
     const v = tr.getAttribute('data-sd');
@@ -241,14 +254,17 @@ function renderGroups() {
       ((g.data || []).length) + ' 点）</label><textarea data-g="data" rows="6">' +
       esc(dataTxt) + '</textarea></div></div>';
   });
-  $('groups').innerHTML = html || '<p class="hint">还没有分组，点下面的「添加一组」。</p>';
+  $('groups').innerHTML = html || '<p class="hint">还没有分组——点「载入示例数据」' +
+    '可先看一份完整算例，或点下面的「+ 添加一组」自己填。</p>';
   renderOrderOptions();
 }
 
 function renderResults(s) {
   const cal = s.calibration || {};
   const ainf = s.alpha_inf || {};
-  const rows = (s.groups || []).map((g) => (
+  const groups = s.groups || [];
+  const blank = !groups.length && !(cal.points || []).length;
+  const rows = groups.map((g) => (
     '<tr><td>' + esc(g.label) + '</td><td>' +
     (g.acid_eff == null ? '—' : num(g.acid_eff, 3)) +
     // 换算来的组把标称值一并显示，读者不用回头翻分组卡片
@@ -256,15 +272,18 @@ function renderResults(s) {
       ? '<span class="hint" title="由标称酸浓度换算">*（标称 ' +
         num(g.acid_nominal, 1) + '）</span>' : '') +
     '</td>' +
-    '<td>' + pm(g.k1 * 1e3, g.sigma_k1 * 1e3, 3) + '</td>' +
+    '<td>' + pm(milli(g.k1), milli(g.sigma_k1), 3) + '</td>' +
     '<td>' + pm(g.t_half, g.sigma_t_half, 1) + '</td>' +
     '<td>' + (g.fits && g.fits['1'] ? num(g.r2['1'], 4) : '—') + '</td>' +
-    '<td>' + g.n + '</td></tr>'
+    '<td>' + (g.n == null ? '—' : g.n) + '</td></tr>'
   )).join('');
   $('fitTable').innerHTML = '<thead><tr><th>编号</th><th>c(H⁺)</th>' +
     '<th>k₁ / (10⁻³ s⁻¹)</th><th>t₁/₂ / s</th><th>R²</th><th>n</th></tr></thead><tbody>' +
-    rows + '</tbody>';
+    (rows || '<tr><td colspan="6" class="hint">待输入：还没有动力学分组。' +
+      '点左侧「载入示例数据」看一份完整算例，或在「动力学分组」里添加并填数。</td></tr>') +
+    '</tbody>';
   let note = '';
+  if (blank) note += '待输入：当前没有载入任何数据，下面的量都算不出来。';
   if (cal.fit) {
     note += '标定：α = (' + num(cal.fit.slope, 2) + ' ± ' + num(cal.fit.sigma_slope, 2) +
       ')c + (' + num(cal.fit.intercept, 3) + ' ± ' + num(cal.fit.sigma_intercept, 3) +
@@ -282,7 +301,10 @@ function renderResults(s) {
     // 点估计成立但不确定度无定义。此时只显示值，并明确写「无自由度」，
     // 不能显示成 "4 ± —" 或干脆漏掉（SKILL §27 点估计与不确定度分开）。
     const hasSig = rl.sigma_ok && rl.sigma_n != null;
-    note += ' k₁–c(H⁺)：k₀ = ' + rl.k0.toExponential(2) + ' s⁻¹，n = ' +
+    // k0 经 JSON 可能是 null（nan → null），`null.toExponential()` 会抛
+    // TypeError 把整页带进「初始化失败」，所以先判空。
+    note += ' k₁–c(H⁺)：k₀ = ' +
+      (rl.k0 == null ? '—' : Number(rl.k0).toExponential(2)) + ' s⁻¹，n = ' +
       num(rl.n, 2) + (hasSig ? ' ± ' + num(rl.sigma_n, 2) : '（无不确定度）') +
       '，R² = ' + num(rl.r2, 4) + '。';
     if (!hasSig) {
@@ -324,7 +346,13 @@ function renderWarnings(s) {
   const list = (s.warnings || []).slice();
   if (s.config && !s.config.student_name) list.push('封面「姓名」为空');
   if (s.config && !s.config.student_id) list.push('封面「学号」为空');
-  if (!list.length) { $('warnCard').style.display = 'none'; return; }
+  if (!list.length) {
+    // 卡片是 display:none，但旧文字留在 DOM 里：空数据 → 载入示例之后，
+    // 页面上（脚本读 DOM 时、或以后有人改回显示）会看到过期的「待输入」。
+    $('warns').innerHTML = '';
+    $('warnCard').style.display = 'none';
+    return;
+  }
   $('warnCard').style.display = '';
   $('warns').innerHTML = list.map((w) => '<div class="msg">' + esc(w) + '</div>').join('');
 }

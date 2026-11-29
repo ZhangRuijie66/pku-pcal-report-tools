@@ -2,6 +2,7 @@
 """磁化率测定实验报告生成 —— 本地网页服务。"""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -26,6 +27,9 @@ sys.path.insert(0, ROOT)
 from pcal import magnetic, plotting
 from pcal.jsonutil import core_json_dumps
 from pcal import filepick
+from pcal import dataloc
+from pcal import exportdata
+from pcal import importdata
 from pcal import report as rpt
 from pcal import profile
 from pcal import workspace
@@ -141,7 +145,9 @@ def _current_data():
             return load_data(path)
         except (OSError, ValueError):
             pass
-    return magnetic.sample_data()
+    # 没有已保存数据 → 空结构（默认不再载入示例；示例由「载入示例数据」
+    # 走 /api/sample 显式获取）。
+    return magnetic.empty_data()
 
 
 def _analysis(cfg, data=None, force=False):
@@ -181,6 +187,10 @@ def _summary(an):
         'chi_std': an['chi_std'],
         'samples': an['samples'],
         'formatted': format_results(an),
+        # 空数据时给一句人话的「待输入」提示（有读数但缺温度等仍算有数据）。
+        'warnings': (['尚未录入实验数据（当前为空）：可点「载入示例数据」，'
+                      '或在称量表里填写/回读数据后再计算、导出报告。']
+                     if magnetic.is_empty_data(data) else []),
     }
 
 
@@ -218,6 +228,113 @@ def _files(query):
     return payload
 
 
+def _file_b64(query):
+    """``GET /api/fileb64``：把数据目录里的数据文件读成 base64（给 xlsx/csv 用）。
+
+    与表面吸附同一套限制（2026-11 的口径）：只允许数据目录内部 + 白名单后缀
+    + 体积上限，路径先过 ``dataloc.resolve_rel``（拒绝 ../ 穿越），不提供
+    「按绝对路径读任意本地文件」的能力（那正是燃烧热工具下线 /api/file 的原因）。
+    前端拿到字节后走 ``/api/import_table`` 解析；``/api/files`` 的语义不受影响。
+    """
+    d = _data_dir(query)
+    rel = str((query.get('rel') or [''])[0] or '').strip()
+    path = dataloc.resolve_rel(d, rel) if (d and rel) else ''
+    if not path or not os.path.isfile(path):
+        return {'ok': False, 'error': '找不到文件：%s' % rel}
+    if not path.lower().endswith(tuple(e.lower() for e in dataloc.DATA_EXTS)):
+        return {'ok': False, 'error': '不是数据文件：%s' % rel}
+    size = os.path.getsize(path)
+    if size > MAX_BODY_BYTES:
+        return {'ok': False,
+                'error': '文件太大（%.1f MB）：%s' % (size / 1048576.0, rel)}
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    return {'ok': True, 'name': os.path.basename(path), 'rel': rel,
+            'dir': os.path.abspath(d), 'size': size,
+            'b64': base64.b64encode(raw).decode('ascii')}
+
+
+# ---------------------------------------------------------------- 数据表导出/回读
+def _merge_config(cfg, patch):
+    """把表里读出的配置按 default_config 白名单并回来（等价于表面吸附的 _coerce）。
+
+    只认 default_config() 里已有的键；room_temp/pressure 默认值是 None，
+    照 None 参照处理成数值。data_dir **不从表回填**：数据文件位置只由界面
+    「选择文件夹」决定，让表携带目录会把「数据存哪儿」悄悄挪走。
+    """
+    base = default_config()
+    for key, value in (patch or {}).items():
+        if key not in base or key == 'data_dir':
+            continue
+        ref = base[key]
+        if ref is None:                    # room_temp / pressure
+            if value in (None, ''):
+                continue
+            try:
+                cfg[key] = float(value)
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(ref, bool):
+            cfg[key] = bool(value)
+        elif isinstance(ref, (int, float)):
+            try:
+                cfg[key] = float(value)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(ref, int):
+                cfg[key] = int(round(cfg[key]))
+        else:
+            s = str(value) if value is not None else ''
+            if s:
+                cfg[key] = s
+    return cfg
+
+
+def _data_target(path):
+    """数据表允许覆盖同名文件（它是中间产物），只有被 Excel 占用时才换名。"""
+    if not _locked(path):
+        return path, ''
+    base, ext = os.path.splitext(path)
+    for i in range(2, 52):
+        cand = '%s(%d)%s' % (base, i, ext)
+        if not _locked(cand):
+            return cand, '同名数据表正被 Excel 打开，已改名为 %s' % os.path.basename(cand)
+    return path, ''
+
+
+def _export_data(cfg, data, fmt='xlsx'):
+    """把读数与条件导出成 xlsx / csv 数据表。只读，不回写数据文件/settings。"""
+    fmt = 'csv' if str(fmt).lower() == 'csv' else 'xlsx'
+    an = _analysis(cfg, data)
+    stem = _report_stem(cfg)
+    out_dir = os.path.join(OUT_DIR, stem)
+    path = exportdata.suggest_path(out_dir, stem, fmt)
+    path, note = _data_target(path)
+    try:
+        exportdata.write(path, data, cfg, fmt, an=an)
+    except PermissionError:
+        path, note = _unique_path(path)
+        exportdata.write(path, data, cfg, fmt, an=an)
+    return dict(ok=True, path=path, fmt=fmt, note=note)
+
+
+def _import_table(payload, cfg):
+    """``POST /api/import_table``：把导出的 xlsx/csv 数据表读回读数与配置。
+
+    纯读：只返回 data/config，**绝不回写数据文件或 settings.json**——
+    落盘仍由「保存数据」/「存为默认」负责（与 exportdata 的只读口径一致）。
+    表里没有的项沿用 payload 里当前的 data/config，不静默清空；
+    config 走 default_config 白名单过滤（_merge_config）。
+    """
+    raw = base64.b64decode(payload.get('b64') or '')
+    name = str(payload.get('name') or '')
+    base = payload.get('data') if payload.get('data') else _current_data()
+    res = importdata.read(name, raw, base)
+    merged = _merge_config(dict(cfg), res['config'])
+    return dict(ok=True, name=name, data=res['data'], config=merged,
+                info=res['info'], warnings=res['warnings'])
+
+
 
 def _export(cfg, data, progress=None):
     """导出报告。整段串行：并发 / 连点两下时不能算出同一个文件名。"""
@@ -230,9 +347,7 @@ def _export_locked(cfg, data, progress=None):
 
     # 文件名：空姓名/学号要有兜底，非法字符要清洗——否则会建出
     # 「--磁化率」「2400011877-None-磁化率」这种目录，姓名带 / 或 : 时直接 500。
-    stem = _safe_filename(
-        '%s-%s-磁化率' % (cfg.get('student_id') or '未署名',
-                          cfg.get('student_name') or '未署名'))
+    stem = _report_stem(cfg)
     out_dir = os.path.join(OUT_DIR, stem)
     os.makedirs(out_dir, exist_ok=True)
     # 同名报告已存在（或正被 Word 占用）时自动加序号，别静默覆盖上次那份。
@@ -288,6 +403,13 @@ def _safe_filename(name):
     for ch in '\\/:*?"<>|':
         name = name.replace(ch, '_')
     return name.strip() or 'report.docx'
+
+
+def _report_stem(cfg):
+    """报告/数据表共用的文件名主干：`学号-姓名-磁化率`（空值有兜底）。"""
+    return _safe_filename(
+        '%s-%s-磁化率' % ((cfg or {}).get('student_id') or '未署名',
+                          (cfg or {}).get('student_name') or '未署名'))
 
 
 def _locked(path):
@@ -429,6 +551,8 @@ class Handler(BaseHTTPRequestHandler):
                             'path': pick_file(initial, exts or None)})
             elif path == '/api/files':
                 self._json(_files(query))
+            elif path == '/api/fileb64':
+                self._json(_file_b64(query))
             elif path.startswith('/static/'):
                 self._html(path[len('/static/'):])
             elif path.startswith('/web/'):
@@ -462,6 +586,14 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:                        # noqa: BLE001
             return self._error(exc)
 
+    def _post_cfg(self, payload):
+        """saved 打底 + payload.config 白名单覆盖（与 /api/export 同一口径）。"""
+        cfg = default_config_with_saved(load_settings())
+        for key, value in (payload.get('config') or {}).items():
+            if key in cfg:
+                cfg[key] = value
+        return cfg
+
     def _handle_post(self, path, payload):
         if path == '/api/config':
             cfg = default_config_with_saved(load_settings())
@@ -470,6 +602,13 @@ class Handler(BaseHTTPRequestHandler):
                     cfg[key] = value
             save_settings(cfg)
             self._json({'ok': True, 'config': cfg})
+        elif path == '/api/calc':
+            # 纯算不落盘：供「回读数据表」之后立即重算/渲染
+            # （/api/data 会写数据文件，回读本身必须保持只读）。
+            cfg = self._post_cfg(payload)
+            data = payload.get('data') if payload.get('data') else _current_data()
+            an = _analysis(cfg, data, force=True)
+            self._json(_summary(an))
         elif path == '/api/sample':
             # 「载入示例数据」**不写盘**：只更新内存里的 STATE。
             # 旧代码先 save_data(DATA_FILE, data) 再试算，用户点一次示例
@@ -487,7 +626,7 @@ class Handler(BaseHTTPRequestHandler):
             for key, value in payload.get('config', {}).items():
                 if key in cfg and value not in (None, ''):
                     cfg[key] = value
-            data = payload.get('data', magnetic.sample_data())
+            data = payload.get('data') if payload.get('data') else _current_data()
             # 先算成功再落盘：旧代码先 save_data() 后 _analysis()，
             # 非法数据虽然返 400，文件却已经被写坏了。
             try:
@@ -504,12 +643,30 @@ class Handler(BaseHTTPRequestHandler):
                 if key in cfg:
                     cfg[key] = value
             data = payload.get('data', _current_data())
+            # 空数据导出：报告通篇是「—」，对用户没意义——挡在最前面给一句人话。
+            if magnetic.is_empty_data(data):
+                self._json({'ok': False, 'error': '还没有可导出报告的数据：'
+                            '称量表是空的。请先点「载入示例数据」，'
+                            '或在数据表里录入/回读数据。'}, 400)
+                return
             try:
                 out_path, an = _export(cfg, data, progress=lambda msg: print(msg))
                 self._json({'ok': True, 'path': out_path})
             except Exception as e:
                 traceback.print_exc()
                 self._json({'ok': False, 'error': str(e)}, 500)
+        elif path == '/api/export_data':
+            cfg = self._post_cfg(payload)
+            data = payload.get('data') if payload.get('data') else _current_data()
+            fmt = payload.get('fmt') or 'xlsx'
+            if magnetic.is_empty_data(data):
+                self._json({'ok': False, 'error': '数据表是空的，没有可导出的内容：'
+                            '请先录入或回读数据。'}, 400)
+                return
+            self._json(_export_data(cfg, data, fmt))
+        elif path == '/api/import_table':
+            cfg = self._post_cfg(payload)
+            self._json(_import_table(payload, cfg))
         else:
             self.send_error(404)
 

@@ -176,6 +176,20 @@ td input:focus{outline:2px solid rgba(31,111,235,.18);border-color:var(--accent)
       <div class="btnrow">
         <button class="btn" id="btnSaveData2">保存测量数据并重算</button>
       </div>
+      <div class="field" style="margin-top:10px">
+        <label>数据表导出 / 回读（换台电脑或隔周继续，不用重敲读数）</label>
+        <div class="btnrow" style="margin:0 0 6px">
+          <button class="btn" id="btnXlsx">导出数据表 .xlsx</button>
+          <button class="btn" id="btnCsv">导出 .csv</button>
+          <button class="btn" id="btnImportTable">回读数据表 .xlsx / .csv</button>
+          <input type="file" id="tableInput" accept=".xlsx,.xlsm,.csv,.txt,.tsv"
+                 style="display:none">
+        </div>
+        <p class="hint" style="margin:6px 0 0" id="tableHint">
+          导出表带全部原始读数与实验条件（含旧物种读数与各瓶数），读回来与导出前
+          逐位一致；「结果」表是推算值仅供核对，回读后由内核用 κ、c 重新换算。
+          共享数据表与组内统计<b>不进表也不回读</b>。</p>
+      </div>
     </section>
 
     <section class="card">
@@ -239,6 +253,7 @@ td input:focus{outline:2px solid rgba(31,111,235,.18);border-color:var(--accent)
 <div class="toast" id="toast"></div>
 
 <script src="/static/files.js"></script>
+<script src="/static/draft.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

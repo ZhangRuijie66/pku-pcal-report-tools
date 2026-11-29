@@ -216,7 +216,9 @@ def _config_from(payload=None):
 def _normalize_data(data):
     """把界面传来的字符串/空值整理成计算内核能直接用的结构。"""
     if not isinstance(data, dict):
-        return adsorption.sample_data()
+        # 没有可整理的输入 → 空结构（键齐全、读数为空），不再回退示例数据：
+        # 打开网页就把 2025 年的示例读当成"当前数据"，导出报告会张冠李戴。
+        return _normalize_data(adsorption.empty_data())
 
     def num(v, default=0.0):
         try:
@@ -271,7 +273,9 @@ def _current_data():
             return _normalize_data(load_data(DATA_FILE))
         except (OSError, ValueError):
             pass
-    return adsorption.sample_data()
+    # 没有已保存数据 → 空结构（默认不再载入示例；示例由界面「载入示例数据」
+    # 走 /api/sample 显式获取）。
+    return _normalize_data(adsorption.empty_data())
 
 
 def _analysis(cfg, data=None, force=False):
@@ -341,7 +345,12 @@ def _summary(an):
         'plate': m_payload(an['plate']),
         'height': an.get('height'),
         'comparison': an['comparison'],
-        'warnings': an['warnings'],
+        # 空数据时内核只会给「线性区选点少于 2 个」这类技术性提醒；
+        # 这里补一条人话，界面警告卡直接说明现在是待输入状态。
+        'warnings': (['尚未录入实验数据（当前为空）：可点「载入示例数据」，'
+                      '或在数据表里手工填写/回读数据后再计算、导出报告。']
+                     if adsorption.is_empty_data(data) else [])
+        + list(an['warnings']),
         'q_literature': an['q_literature'],
         'axis': an['axis'],
         'out_dir': OUT_DIR,
@@ -413,6 +422,13 @@ def _export(cfg, data):
 
 
 def _export_locked(cfg, data):
+    # 空数据导出：报告通篇是 nan/空表，对用户没有意义，且 deep 在 report
+    # 里的异常消息（TypeError 之类）也不友好。挡在最前面给一句人话——
+    # 由 do_POST 的 _error 统一回 400 + {ok:false,error}，前端 toast 显示。
+    cur = _normalize_data(data if data is not None else _current_data())
+    if adsorption.is_empty_data(cur):
+        raise ValueError('还没有可导出报告的数据：气泡法/吊片法的数据表都是空的。'
+                         '请先点「载入示例数据」，或在数据表里录入/回读数据。')
     an = _analysis(cfg, data)
     # 导出报告**不写数据文件**：保存由 /api/data 负责。原来这里会
     # save_data(DATA_FILE, STATE['data'])，于是「载入示例 → 计算 → 一键生成报告」

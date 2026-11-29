@@ -107,8 +107,22 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
       <div class="btnrow">
         <button class="btn" id="btnSample">载入示例数据</button>
         <button class="btn" id="btnSaveData">保存数据</button>
+        <button class="btn" id="btnXlsx">导出数据表 .xlsx</button>
+        <button class="btn" id="btnCsv">导出 .csv</button>
       </div>
-      <div class="field" style="margin-top:8px"><label>xlsx / csv 数据文件（课程数据处理表布局，自动识别）</label>
+      <div class="field" style="margin-top:8px">
+        <label>回读数据表（把本工具导出的 .xlsx / .csv 读回来接着改）</label>
+        <div class="btnrow" style="margin:0">
+          <button class="btn mini" id="btnImportTable">回读数据表 .xlsx / .csv</button>
+          <input type="file" id="tableInput" accept=".xlsx,.xlsm,.csv"
+                 style="display:none">
+        </div>
+        <p class="hint" style="margin:6px 0 0" id="tableHint">
+          导出的数据表带全部原始读数、实验条件与处理参数，读回来与导出前的计算
+          逐位一致（浓度组数、平行读数次数都不写死）；ε、P̄、μ 等换算值由内核
+          重算。下面的「课程数据处理表」是另一个入口，别混用。</p>
+      </div>
+      <div class="field" style="margin-top:8px"><label>xlsx / csv 数据文件（课程「数据处理2.xlsx」布局，自动识别）</label>
         <input type="file" id="fileInput" accept=".xlsx,.xlsm,.csv,.txt,.tsv" style="padding:4px 0">
       </div>
       <div class="field">
@@ -124,10 +138,12 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
           <span class="sub" id="filesMeta">—</span>
         </div>
         <div id="filePicker"></div>
-        <p class="hint">点一行即按「数据处理表」布局解析并填表（与上传同一个解析器）。</p>
+        <p class="hint">点一行即解析填表：课程处理表按「数据处理表」布局（与上传同一个解析器）；
+          文件名以「-数据.xlsx/.csv」结尾的按本工具导出的数据表整表回读。</p>
       </div>
-      <p class="hint">导入只更新称量 / 密度 / 电容 / 折射率这几列；
+      <p class="hint">「课程数据处理表」导入只更新称量 / 密度 / 电容 / 折射率这几列；
         实验温度、C′<sub>空</sub>、比重瓶数据不在处理表里，需在下方手工填。
+        本工具自己导出的「-数据.xlsx/.csv」请用上面的「回读数据表」。
         数据保存在 <code id="dataFile">—</code>。</p>
     </section>
 

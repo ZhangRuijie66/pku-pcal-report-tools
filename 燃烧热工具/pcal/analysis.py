@@ -205,7 +205,9 @@ class Analysis:
         for i, r in enumerate(cfg['rounds']):
             if not r.get('enabled', True):
                 continue
-            key = r.get('file')
+            # 与 server.load_rounds 同款键推导：数据表回读的轮次可能没有
+            # file（读数随 rounds[i].text 内嵌），只按 file 查会拿不到数据。
+            key = r.get('file') or ('round%d' % i)
             data = loaders.get(key)
             if data is None:
                 raise ValueError('第 %d 轮数据文件未载入：%s' % (i + 1, key))

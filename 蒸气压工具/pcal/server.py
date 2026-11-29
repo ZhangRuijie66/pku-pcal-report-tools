@@ -165,10 +165,21 @@ def _config_from(payload=None):
 
 
 def _normalize_data(data):
+    """整理成内核格式。**非 dict（None / 字符串 / 列表）一律当空表**，
+    不再回退内置示例：半截 JSON 或界面上的空表不该变成 2025 年的读数。"""
+    if not isinstance(data, dict):
+        return vapor.empty_data()
     return vapor.normalize_data(data)
 
 
 def _current_data():
+    """当前数据：内存 STATE ＞ data/蒸气压数据.json ＞ **空表**。
+
+    最后一级以前是 `vapor.sample_data()`：网页一打开就把 2025 年那批示例读数
+    显示成"我的数据"，用户没注意就一路点到导出报告。现在默认是空结构
+    （键齐全、读数为空，见 vapor.empty_data），示例只能通过界面上的
+    「载入示例数据」（GET /api/sample）或导入 / 手工录入进来。
+    """
     if STATE.get('data') is not None:
         return STATE['data']
     if os.path.exists(DATA_FILE):
@@ -176,7 +187,7 @@ def _current_data():
             return _normalize_data(load_data(DATA_FILE))
         except (OSError, ValueError):
             pass
-    return vapor.sample_data()
+    return vapor.empty_data()
 
 
 def _data_key(data):
@@ -184,6 +195,10 @@ def _data_key(data):
 
     早先把它挂在「cfg + data」的 key 上，于是用户在界面上改了日期/室温再点
     重算，key 一变诊断就丢了，「被排除的读数」卡片突然空掉，看起来像数据好了。
+
+    空表有自己唯一的指纹（`{"cyclo": …[], "water": …[]}`），与示例/真实数据的
+    指纹不同，所以示例那批诊断不会挂到空表上；`_analysis` 里再加一道
+    「空表不认领历史诊断」的硬保险。
     """
     return json.dumps(_normalize_data(data), sort_keys=True, default=str)
 
@@ -194,6 +209,10 @@ def _is_sample_data(data):
     对示例数据的比对按「两支的读数完全一致」判断，不比 float 的位模式，
     免得 JSON 往返之后精度抖动导致判不出来。示例只是占位，不能与用户的
     真实读数混在一份报告里。
+
+    默认当前数据已经改成空表（见 _current_data），但 **旧的
+    data/蒸气压数据.json 里可能还存着上一次「载入示例」留下的读数**，
+    这条判据继续负责把那种情况整份替换掉。空表不是示例（长度对不上）。
     """
     try:
         sample = vapor.normalize_data(vapor.sample_data())
@@ -217,11 +236,14 @@ def _analysis(cfg, data=None, force=False, diag=None):
     key = json.dumps({'cfg': {k: cfg.get(k) for k in PERSIST_KEYS},
                       'data': data}, sort_keys=True, default=str)
     dkey = _data_key(data)
+    empty = vapor.is_empty_data(data)
     with LOCK:
         if not force and STATE['key'] == key and STATE['analysis'] is not None:
             return STATE['analysis']
         # 诊断只跟着「这份数据」活着：同一份数据重算要能取回来，换数据就作废。
-        if diag is None and STATE.get('diag_key') == dkey:
+        # 空表额外不认领任何历史诊断 —— 否则「载入示例 → 导入 → 清空」之后
+        # 再算，界面上的「被排除的读数」会把上一次的记录当成空表自己的。
+        if diag is None and not empty and STATE.get('diag_key') == dkey:
             diag = STATE.get('diag')
         an = vapor.analyze(data, cfg, diag=diag)
         STATE.update(analysis=an, config=cfg, data=data, key=key,
@@ -266,6 +288,7 @@ def _summary(an):
         cfg = default_config()
     if data is None:
         data = _current_data()
+    empty = vapor.is_empty_data(data)
     return {
         'ok': True,
         'config': cfg,
@@ -275,11 +298,18 @@ def _summary(an):
         'data_file': DATA_FILE,
         'data_dir': default_data_dir(str((cfg or {}).get('data_dir') or '')),
         'data': data,
+        # 当前表里到底有没有读数：前端据此把状态栏写成「待输入」，
+        # 而不是让人以为页面默认就带着数据（默认已是空表，不再载入示例）。
+        'has_data': not empty,
         'water': _liquid_payload(an['water']),
         'cyclo': _liquid_payload(an['cyclo']),
         'trouton': an['trouton'],
         'p1': an['p1'],
-        'warnings': an['warnings'],
+        # 空表时内核给的是「水还没有数据…」这类分支提示，这里再补一句总账，
+        # 让警告卡第一行就说清现在是待输入状态。
+        'warnings': (['尚未录入实验数据（当前表格为空）：可点「载入示例数据」，'
+                      '或从数据目录导入 xlsx/csv、粘贴读数、手工填写后再计算。']
+                     if empty else []) + list(an['warnings']),
         # 导入诊断：哪些原始读数没进拟合、为什么（界面「被排除的读数」用）
         'rejected': an.get('rejected') or [],
         'import_notes': an.get('import_notes') or [],
@@ -304,8 +334,10 @@ def _preview(kind, cfg, data):
 
     m = an['water'] if kind.startswith('water') else an['cyclo']
     if not m.get('fit'):
+        # 默认不再载入示例，所以「没有可画的图」是正常状态，占位说明用人话。
         fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-        ax.text(0.5, 0.5, 'no data', ha='center', va='center')
+        ax.text(0.5, 0.5, '暂无数据\n导入 / 载入示例 / 手工录入后出图',
+                ha='center', va='center', fontsize=11)
         ax.axis('off')
         return png(fig)
     if kind.endswith('_curve'):
@@ -313,7 +345,8 @@ def _preview(kind, cfg, data):
     if kind.endswith('_fit'):
         return png(plotting.make_fit_figure(m))
     fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-    ax.text(0.5, 0.5, 'no data', ha='center', va='center')
+    ax.text(0.5, 0.5, '暂无数据\n导入 / 载入示例 / 手工录入后出图',
+            ha='center', va='center', fontsize=11)
     ax.axis('off')
     return png(fig)
 
@@ -355,6 +388,15 @@ def _export(cfg, data):
 
 
 def _export_locked(cfg, data):
+    # 空表就别导了：报告通篇是「—」和空表，对用户没有意义，而 report 里
+    # 深层的 KeyError/TypeError 消息也更不友好。挡在最前面给一句人话——
+    # 由 do_POST 的 _error 统一回 400 + {ok:false,error}，前端 toast 显示，
+    # 不会是 500，也不会留下一份半截报告。
+    cur = _normalize_data(data if data is not None else _current_data())
+    if vapor.is_empty_data(cur):
+        raise ValueError('还没有可导出报告的数据：水、环己烷两支读数表都是空的。'
+                         '请先点「载入示例数据」，或从数据目录导入 xlsx/csv、'
+                         '粘贴读数、手工填写后再导出。')
     an = _analysis(cfg, data)
     # 导出报告**不写数据文件**：保存由 /api/data 负责。原来这里会
     # save_data(DATA_FILE, STATE['data'])，于是「载入示例 → 计算 → 一键生成报告」
@@ -391,9 +433,9 @@ def _absorb_import(out, payload):
       · ``payload['replace']`` 指定只换哪一支（``water`` / ``cyclo``），
         缺省 ``auto`` = 新数据里非空的那一支；
       · 另一支沿用 STATE 里现有的数据；
-      · **当前数据若是内置示例（占位），第一次导入直接整份替换**，不与示例混合。
-        否则「导入 水.csv」会把 2025 示例的环己烷留在界面上，报告里就出现
-        「别人的环己烷 + 我的水」这种最不该发生的情况；
+      · 当前数据若是**空表**（默认状态）或内置示例（占位），第一次导入直接
+        整份替换，不与示例混合。否则「导入 水.csv」会把 2025 示例的环己烷
+        留在界面上，报告里就出现「别人的环己烷 + 我的水」这种最不该发生的情况；
       · 诊断（rejected / notes / lines）按液体累积，并按 data 指纹挂到 STATE，
         后续 /api/calc 能取回来（诊断与配置无关，见 _data_key）。
     """
@@ -403,10 +445,13 @@ def _absorb_import(out, payload):
             _data_key(base) else {}
     if base is None:
         base = _normalize_data(_current_data())
+    if vapor.is_empty_data(base):
+        # 空表没有可沿用的诊断：这一次导入的 rejected/notes 就是全部，
+        # 别让上一次（示例或别的批次）的记录挂到清空后的表格上。
+        prev_diag = {}
     if _is_sample_data(base):
         # 占位示例不是用户的实验数据：整份替换，也不要沿用它的分支
-        base = {'water': {'atm': [], 'series': []},
-                'cyclo': {'atm': [], 'series': []}}
+        base = vapor.empty_data()
         prev_diag = {}
     merged, replaced = vapor.merge_classified(
         base, {'water': out.get('water'), 'cyclo': out.get('cyclo')},
@@ -551,6 +596,8 @@ class Handler(BaseHTTPRequestHandler):
                                    'settings_file': SETTINGS_FILE,
                                    'has_saved': bool(load_settings())})
             if path == '/api/sample':
+                # 内置示例**只**从这里给出（界面上的「载入示例数据」按钮）。
+                # 默认当前数据是空表，不再自动载入示例，见 _current_data。
                 return self._json({'ok': True, 'data': vapor.sample_data()})
             if path == '/api/preview':
                 cfg = STATE.get('config') or _config_from()

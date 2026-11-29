@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -44,6 +45,8 @@ from pcal import profile
 from pcal import workspace
 from pcal import dataloc                   # noqa: E402  数据目录可移植定位
 from pcal import filepick                  # noqa: E402  系统文件选择窗口
+from pcal import exportdata                # noqa: E402  导出数据表 xlsx/csv
+from pcal import importdata                # noqa: E402  整表回读
 from pcal.atomicio import atomic_write_json  # noqa: E402
 
 SETTINGS_FILE = os.path.join(ROOT, 'settings.json')
@@ -234,6 +237,187 @@ def _results(it, an):
     return r
 
 
+# ---------------------------------------------------------------- 数据表导出/回读
+def _rounds_from(payload):
+    """端点入参统一：rounds 既可能在顶层（与 /api/calc 同形），
+    也可能在 data 里（与其它模块 {config, data} 的契约同形）。"""
+    payload = payload or {}
+    rounds = payload.get('rounds')
+    if not rounds:
+        data = payload.get('data') or {}
+        if isinstance(data, dict):
+            rounds = data.get('rounds')
+    return rounds or []
+
+
+def _coerce_config(base, payload):
+    """config 白名单过滤 + 按基准值类型校正（口径同表面吸附 _coerce）。
+
+    燃烧热界面没有独立的 _coerce：/api/calc 直接 base.update(config)，
+    那是自己人（前端表单）的口径。回读数据表属于「外来数据」，必须过
+    白名单：表里/前端塞进来的野键一律丢弃，绝不允许污染计算参数。
+    base 传「出厂默认 + 已保存」，payload 里认得的键才生效。
+    """
+    cfg = dict(base)
+    for key, value in (payload or {}).items():
+        if key not in base or key == 'rounds':
+            continue
+        ref = base[key]
+        if isinstance(ref, bool):
+            cfg[key] = bool(value)
+        elif isinstance(ref, (int, float)) and not isinstance(ref, bool):
+            try:
+                cfg[key] = float(value) if value not in (None, '') else ref
+            except (TypeError, ValueError):
+                cfg[key] = ref
+            if isinstance(ref, int):
+                cfg[key] = int(round(cfg[key]))
+        elif ref is None:
+            # 默认 None 的数值项（temperature_C / water_density …）：
+            # 空值保持 None（=自动），给值尽量转 float，转不动原样留
+            if value in (None, ''):
+                cfg[key] = None
+            else:
+                try:
+                    cfg[key] = float(value)
+                except (TypeError, ValueError):
+                    cfg[key] = value
+        else:
+            cfg[key] = value
+    return cfg
+
+
+def _export_data(payload, fmt='xlsx'):
+    """POST /api/export_data：把本轮配置 + 原始读数 + 结果写成 xlsx/csv。
+
+    只读：不回写 settings / 数据文件。写到「报告同款」输出目录
+    （OUT_DIR/<报告名>/<报告名>-数据.xlsx）。PermissionError（表格开着
+    被 Excel 占用）时换带序号文件名重试，与报告导出同一套口径。
+    """
+    fmt = 'csv' if str(fmt).lower() == 'csv' else 'xlsx'
+    with EXPORT_LOCK:
+        base, datasets, an = build_state(
+            {'config': payload.get('config') or {},
+             'rounds': _rounds_from(payload)})
+        name = _safe_filename(_report_filename(base))
+        stem = os.path.splitext(name)[0]
+        out_dir = os.path.join(OUT_DIR, stem)
+        os.makedirs(out_dir, exist_ok=True)
+        path = exportdata.suggest_path(out_dir, stem, fmt)
+        note = ''
+        try:
+            exportdata.write(base, datasets, an, path, fmt)
+        except PermissionError:
+            path, note = _unique_path(path)
+            exportdata.write(base, datasets, an, path, fmt)
+        return dict(ok=True, path=path, fmt=fmt, note=note)
+
+
+def _import_table(payload):
+    """POST /api/import_table：把导出的 xlsx/csv 数据表整表读回来。
+
+    纯读：只返回 data/config，绝不回写数据文件 / settings；落盘仍由
+    「存为默认」等既有端点负责。表里没有的项沿用 payload 里当前的
+    值（config 走白名单，rounds 里缺读数的轮沿用当前数据来源）。
+    """
+    raw = base64.b64decode(payload.get('b64') or '')
+    name = str(payload.get('name') or '')
+    base_rounds = _rounds_from(payload)
+    try:
+        res = importdata.read(name, raw, base_rounds)
+    except importdata.ImportDataError:
+        raise
+    except (ValueError, KeyError) as exc:            # noqa: BLE001
+        raise importdata.ImportDataError('数据表读不回：%s' % exc)
+    # config：出厂默认+已保存 打底，payload 当前值覆盖，表里真有的再覆盖，
+    # 最后过白名单（键与类型都按 default_config 校正）
+    base_cfg = default_config_with_saved(load_settings())
+    merged = dict(base_cfg)
+    for src in (payload.get('config') or {}, res['config']):
+        for k, v in src.items():
+            if k != 'rounds' and k in base_cfg:
+                merged[k] = v
+    merged = _coerce_config(base_cfg, merged)
+    return dict(ok=True, name=name, data=res['data'], config=merged,
+                info=res['info'], warnings=res['warnings'])
+
+
+def _file_b64(query):
+    """GET /api/fileb64：把浏览目录里的数据文件读成 base64（给 xlsx 回读用）。
+
+    与 /api/files 同一套限制：**只允许浏览目录内部 + 白名单后缀 +
+    体积上限**，路径先过 dataloc.resolve_rel（拒绝 ../ 穿越）。
+    已下线的 /api/file（按绝对路径读任意文件）语义不在这里恢复——
+    入参只有 dir + rel，不提供任意绝对路径。
+    """
+    d = str((query.get('dir') or [''])[0] or '').strip() or _default_data_dir()
+    rel = str((query.get('rel') or [''])[0] or '').strip()
+    path = dataloc.resolve_rel(d, rel) if (d and rel) else ''
+    if not path or not os.path.isfile(path):
+        return {'ok': False, 'error': '找不到文件：%s' % rel}
+    if not path.lower().endswith(tuple(e.lower() for e in dataloc.DATA_EXTS)):
+        return {'ok': False, 'error': '不是数据文件：%s' % rel}
+    size = os.path.getsize(path)
+    if size > MAX_BODY_BYTES:
+        return {'ok': False,
+                'error': '文件太大（%.1f MB）：%s' % (size / 1048576.0, rel)}
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    return {'ok': True, 'name': os.path.basename(path), 'rel': rel,
+            'dir': os.path.abspath(d), 'size': size,
+            'b64': base64.b64encode(raw).decode('ascii')}
+
+
+# ---------------------------------------------------------------- 图表预览
+def _preview(kind, query):
+    """GET /api/preview 的后端：复用 plotting 现成绘图函数输出 PNG。
+
+    与表面吸附/蒸气压同一口径：吃 **上一次 /api/calc 的结果**
+    （STATE['analysis']），dpi 用 plotting.DPI_PREVIEW（150，与那两个
+    模块一致），建图整体走 PREVIEW_LOCK（mathtext 是进程级全局状态）。
+    kind：
+      reynolds  —— 第 i 轮的雷诺校正图（报告插图同款，燃烧曲线）
+      overview  —— 全部轮次的 ΔT–t 温度-时间曲线叠画（比对基线漂移）
+    """
+    import matplotlib.pyplot as plt
+
+    def png(fig):
+        buf = io.BytesIO()
+        fig.savefig(buf, format='png', dpi=plotting.DPI_PREVIEW,
+                    bbox_inches='tight')
+        plt.close(fig)
+        return buf.getvalue()
+
+    with LOCK:
+        an = STATE.get('analysis')
+    if an is None or not getattr(an, 'rounds', None):
+        fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
+        ax.text(0.5, 0.5, 'no data（先点「重新计算」）', ha='center', va='center')
+        ax.axis('off')
+        return png(fig)
+
+    try:
+        i = int((query.get('i') or ['0'])[0])
+    except (TypeError, ValueError):
+        i = 0
+    i = max(0, min(i, len(an.rounds) - 1))
+
+    if kind == 'overview':
+        fig, ax = plt.subplots(figsize=plotting.FIGSIZE, dpi=120)
+        for it in an.rounds:
+            ax.plot(it['data'].t, it['data'].y, linewidth=1, label=it['name'])
+        ax.set_xlabel(r'$t$ (s)')
+        ax.set_ylabel(r'$\Delta T$ (K)')
+        ax.legend()
+        fig.tight_layout()
+        return png(fig)
+
+    # 默认 reynolds：当前/指定轮的雷诺校正图（与报告插图同源同函数）
+    it = an.rounds[i]
+    return png(plotting.make_figure(it['data'], it['fit1'], it['fit2'],
+                                    it['reynolds']))
+
+
 # ---------------------------------------------------------------- HTTP
 def pick_folder(initial=None, title=None):
     """弹出系统「选择文件夹」窗口，返回绝对路径；取消时返回 ''。
@@ -340,6 +524,17 @@ class Handler(BaseHTTPRequestHandler):
                 q = urllib.parse.parse_qs(u.query)
                 d = (q.get('dir') or [''])[0]
                 return self._json(_files_index(d))
+            if path == '/api/fileb64':
+                # 浏览目录内数据文件的字节回传（xlsx 数据表回读用）。
+                # 限制口径见 _file_b64：只认 dir+rel，绝不按绝对路径读文件。
+                q = urllib.parse.parse_qs(u.query)
+                return self._json(_file_b64(q))
+            if path == '/api/preview':
+                q = urllib.parse.parse_qs(u.query)
+                kind = (q.get('kind') or ['reynolds'])[0]
+                with PREVIEW_LOCK:
+                    png = _preview(kind, q)
+                return self._send(200, png, 'image/png')
 
             return self._json({'ok': False, 'error': 'not found: ' + path}, 404)
         except Exception as exc:  # noqa: BLE001
@@ -352,6 +547,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._calc(self._body())
             if u.path == '/api/export':
                 return self._export(self._body())
+            if u.path == '/api/export_data':
+                body = self._body()
+                q = urllib.parse.parse_qs(u.query)
+                fmt = (q.get('fmt') or [body.get('fmt') or 'xlsx'])[0]
+                return self._json(_export_data(body, fmt))
+            if u.path == '/api/import_table':
+                return self._json(_import_table(self._body()))
             if u.path == '/api/settings':
                 return self._save_settings(self._body())
             return self._json({'ok': False, 'error': 'not found: ' + u.path}, 404)

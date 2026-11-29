@@ -162,7 +162,7 @@ async function loadFiles(dir) {
     if (!PICKER) {
       PICKER = PcalFiles.mount(box, {
         placeholder: '搜索文件名，如 磁化率',
-        exts: ['.json'],
+        exts: ['.json', '.xlsx', '.xlsm', '.csv'],
         onPick: (rel) => loadFromDir(rel),
         onPickFile: (abs) => {
           toast('本工具只读取数据文件夹里的 磁化率数据.json，选中的是文件夹外的文件：' + abs, 7000);
@@ -181,8 +181,28 @@ async function loadFiles(dir) {
   }
 }
 
-/** 从数据文件夹里载入 磁化率数据.json（不走 browser 上传）。 */
+/** 从数据文件夹里载入文件：
+ *   磁化率数据.json → 直接读数据文件（/api/state 走磁盘上的那一份）；
+ *   *-数据.xlsx / .csv → 按字节取回后整表回读（/api/fileb64 → /api/import_table）。
+ * 两条通道语义不同：前者是「本模块的数据本体」，后者是导出表的再导入。 */
 async function loadFromDir(rel) {
+  const low = String(rel || '').toLowerCase();
+  if (low.endsWith('.xlsx') || low.endsWith('.xlsm') || low.endsWith('.csv')) {
+    busy(true, '正在回读数据表…');
+    try {
+      const r = await api('/api/fileb64?dir='
+        + encodeURIComponent(($('dataDir') && $('dataDir').value.trim())
+                             || FILES_DIR || '')
+        + '&rel=' + encodeURIComponent(rel));
+      if (!r.ok) throw new Error(r.error || '读取失败');
+      return await importTable(b64ToFile(r.b64, r.name || rel.split('/').pop()));
+    } catch (e) {
+      toast('回读失败：' + e.message, 6000);
+    } finally {
+      busy(false);
+    }
+    return;
+  }
   if (rel.split('/').pop() !== '磁化率数据.json') {
     toast('这份不是本工具的数据文件（当前固定读 磁化率数据.json）：' + rel, 6000);
     return;
@@ -240,7 +260,8 @@ async function boot() {
       $('btnHome').href = q.get('home');
       $('btnHome').style.display = '';
     }
-    setStatus('就绪');
+    setStatus((s.warnings && s.warnings.length)
+      ? '待输入：' + s.warnings[0] : '就绪');
     if (window.PcalDraft) {
       await PcalDraft.init({
         key: 'pcal-draft-magnetic-v1',
@@ -315,6 +336,107 @@ async function importData(file) {
   }
 }
 
+/* ---------------------------------------------------------------- 数据表导出 / 回读
+ * exportTable：把当前读数 + 条件写成 xlsx/csv（后端只读，不回写数据文件）。
+ * importTable ：把本工具导出的 .xlsx / .csv 整表读回来（原始称量 + 实验条件
+ *   + 封面字段一起）。与「导入 JSON」是两条独立通道：那个恢复的是数据本体，
+ *   这个恢复的是「一次导出的快照」，表里没有的项沿用当前界面值。
+ * 后端 /api/import_table 只解析不落盘，保存仍由「保存数据」负责。
+ */
+function toB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const CHUNK = 0x8000;              // 逐字节拼接在几 MB 文件上会很慢
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+function b64ToFile(b64, name) {
+  const bin = atob(b64 || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return new File([bytes], name || 'data.xlsx');
+}
+
+async function exportTable(fmt) {
+  busy(true, '导出数据表…');
+  setStatus('导出中…');
+  try {
+    const r = await api('/api/export_data', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fmt, config: readConfig(), data: state.data }),
+    });
+    busy(false);
+    setStatus('已导出数据表');
+    toast('已导出：' + r.path + (r.note ? '（' + r.note + '）' : ''), 7000);
+  } catch (e) {
+    busy(false);
+    setStatus('导出失败：' + e.message);
+    toast('导出失败：' + e.message, 6000);
+  }
+}
+
+/* 用刚回读的数据纯算一次（POST /api/calc 不落盘；/api/data 才会写数据文件） */
+async function calcNow() {
+  const s = await api('/api/calc', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config: readConfig(), data: state.data }),
+  });
+  renderState(s, true);
+  if (window.PcalDraft) PcalDraft.save();
+  return s;
+}
+
+async function importTable(file = null) {
+  const f = file || ($('tableInput').files && $('tableInput').files[0]);
+  if (!f) { toast('先选择一个数据表（.xlsx / .csv）'); return; }
+  busy(true, '正在回读数据表…');
+  setStatus('回读数据表…');
+  try {
+    const buf = await f.arrayBuffer();
+    const r = await api('/api/import_table', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        b64: toB64(buf), name: f.name,
+        config: readConfig(), data: state.data,
+      }),
+    });
+    // 顺序要紧：先落 state.data 再重算渲染，否则用的是旧读数
+    state.data = r.data;
+    fillConfig(r.config || readConfig());
+    await calcNow();
+    const info = r.info || {};
+    const cnt = (info.counts) || {};
+    const bits = [];
+    if (cnt.readings) bits.push('称量 ' + cnt.readings + ' 项');
+    if (cnt.samples) bits.push('其中样品 ' + cnt.samples + ' 个');
+    if (info.temperature_C !== null && info.temperature_C !== undefined) {
+      bits.push('T = ' + info.temperature_C + ' ℃');
+    }
+    setStatus('已回读数据表');
+    toast('已回读 ' + f.name + '：' + (bits.join('、') || '无数据'), 5000);
+    const warns = r.warnings || [];
+    if (warns.length) {
+      $('tableHint').textContent = warns.join('；');
+      $('tableHint').style.color = 'var(--err)';
+    } else {
+      $('tableHint').textContent = '数据表已完整回读（原始称量、实验温度与封面'
+        + '条件全部恢复），换算值由内核重算，可以直接继续改。';
+      $('tableHint').style.color = '';
+    }
+  } catch (e) {
+    setStatus('回读失败：' + e.message);
+    toast('回读失败：' + e.message, 6000);
+    $('tableHint').textContent = '回读失败：' + e.message;
+    $('tableHint').style.color = 'var(--err)';
+  } finally {
+    busy(false);
+    if ($('tableInput')) $('tableInput').value = '';
+  }
+}
+
 async function saveDefault() {
   try {
     const s = await api('/api/config', {
@@ -355,6 +477,10 @@ function bindUI() {
   $('btnSaveDefault').addEventListener('click', saveDefault);
   $('btnRecalc').addEventListener('click', recalc);
   $('btnExport').addEventListener('click', exportReport);
+  $('btnXlsx').addEventListener('click', () => exportTable('xlsx'));
+  $('btnCsv').addEventListener('click', () => exportTable('csv'));
+  $('btnImportTable').addEventListener('click', () => $('tableInput').click());
+  $('tableInput').addEventListener('change', () => importTable());
   $('chartKind').addEventListener('change', drawChart);
 }
 

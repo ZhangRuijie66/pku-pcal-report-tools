@@ -61,9 +61,11 @@ FILES = (
     ('jsonutil.py', Path('pcal') / 'jsonutil.py'),
 )
 
-# 需要前端草稿的 6 个手工录入模块；draft.js 由 _core/web_draft.js 同步。
+# 需要前端草稿的手工录入模块；draft.js 由 _core/web_draft.js 同步。
+# 2026-11-29 增补燃烧热/溶解热/电导率（此前 SKILL 只登记了前 6 个）。
 WEB_TOOLS = ('化学动力学工具', '蒸气压工具', '双液系工具',
-             '偶极矩工具', '表面吸附工具', '磁化率工具')
+             '偶极矩工具', '表面吸附工具', '磁化率工具',
+             '燃烧热工具', '溶解热工具', '电导率工具')
 WEB_FILES = (('web_draft.js', Path('web') / 'draft.js'),)
 
 # 全部 11 个模块都要的文件选择/搜索前端组件（/static/files.js）。

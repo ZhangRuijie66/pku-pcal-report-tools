@@ -47,6 +47,45 @@ async function api(path, opts) {
   return data;
 }
 
+/* ------------------------------------------------------- 空数据（待输入）
+ * 服务器默认**不再**自动载入示例数据：首屏就是一张空表（键齐全、读数为空）。
+ * 空表是正常状态，不是异常，所以渲染必须处处按「没有行」写过守卫：
+ * 表格给一行「待输入」占位、数值统一走 num()/pm()（null → 「—」）、
+ * 状态栏直接把「待输入」写出来。判据与后端 pcal/dipole.py 的
+ * is_empty_data 一致：任何一格能解析成数字的读数都没有，才算待输入。
+ */
+const _num = (v) => (v === null || v === undefined || v === '' || isNaN(v)
+  ? null : Number(v));
+const _anyNum = (vals) => Array.isArray(vals) && vals.some((v) => _num(v) !== null);
+
+function dataIsEmpty(d) {
+  if (!d) return true;
+  if (_num(d.T) !== null || _anyNum(d.c_empty)) return false;
+  const cy = d.cyclo || {};
+  if (_anyNum(cy.c_sample) || _num(cy.rho) !== null) return false;
+  for (const s of (d.solutions || [])) {
+    const r = s || {};
+    if (_num(r.m1) !== null || _num(r.m2) !== null || _num(r.rho) !== null
+      || _anyNum(r.c_sample)) return false;
+  }
+  const bu = d.butanol || {};
+  if (_num(bu.rho_de45) !== null || _num(bu.n) !== null) return false;
+  const py = d.pycno || {};
+  if (_num(py.m0) !== null || _num(py.mB) !== null || _anyNum(py.mw)) return false;
+  return true;
+}
+
+const EMPTY_HINT = '还没有数据（待输入）：点「载入示例数据」，或导入课程原始表'
+  + '／手工填写／回读数据表。';
+const EMPTY_STATUS = '待输入：数据表为空，请点「载入示例数据」，或导入课程原始表、'
+  + '手工填写、回读数据表';
+
+/** 状态栏文案：空表时始终写「待输入」，别让人以为页面默认就带着数据。 */
+function statusFor(s, fallback) {
+  return dataIsEmpty((s || {}).data) ? EMPTY_STATUS
+                                    : (fallback || '就绪');
+}
+
 /* ---------------------------------------------------------------- 表单 */
 function fillConfig(c) {
   COVER_FIELDS.concat(COND_FIELDS).forEach((k) => {
@@ -138,6 +177,11 @@ function renderSolutions() {
   const rows = (DATA && DATA.solutions) || [];
   let html = '<thead><tr><th>#</th><th>m₁ /g</th><th>m₂ /g</th>' +
     '<th>C′样₁</th><th>C′样₂</th><th>ρ /(g·cm⁻³)</th><th></th></tr></thead><tbody>';
+  if (!rows.length) {
+    // 空表 = 首屏正常状态。占位行**不带 data-row**，readData() 只收
+    // tr[data-row]，所以它不会被当成一组溶液提交上去。
+    html += '<tr><td class="hint" colspan="7">' + esc(EMPTY_HINT) + '</td></tr>';
+  }
   rows.forEach((r, i) => {
     const cs = r.c_sample || [];
     html += '<tr data-row="' + i + '"><td>' + (i + 1) + '</td>' +
@@ -159,18 +203,26 @@ function renderSolutions() {
 /* ---------------------------------------------------------------- 结果 */
 function renderResults(s) {
   const r = s.result || {};
+  const empty = dataIsEmpty(s.data);
   const rows = [];
-  if (r.eps_fit) {
+  if (r.eps_fit && !empty) {
     rows.push(['ε–x 拟合', pm(r.a, r.s_a, 4), pm(r.eps1, r.s_eps1, 4),
                num(r.eps_fit.r2, 4)]);
     rows.push(['ρ–x 拟合', pm(r.b, r.s_b, 5), pm(r.rho1, r.s_rho1, 5),
                num(r.rho_fit.r2, 4)]);
   }
+  const body = rows.length
+    ? rows.map((x) => '<tr><td>' + x.join('</td><td>') + '</td></tr>').join('')
+    : '<tr><td class="hint" colspan="4">' + esc(EMPTY_HINT) + '</td></tr>';
   $('resultTable').innerHTML =
     '<thead><tr><th>拟合</th><th>斜率</th><th>截距</th><th>R²</th></tr></thead>' +
-    '<tbody>' + rows.map((x) => '<tr><td>' + x.join('</td><td>') + '</td></tr>')
-      .join('') + '</tbody>';
+    '<tbody>' + body + '</tbody>';
   let note = '';
+  if (empty) {
+    // 空数据时内核把算不出的量给成 NaN（JSON 里是 null），下面这些判空
+    // 都会跳过；这里直接把「待输入」写在提示里，免得界面看着像坏了。
+    note = EMPTY_HINT;
+  }
   if (r.P_inf != null) {
     note += 'P̄₂^∞ = ' + pm(r.P_inf, r.s_P, 2) + ' cm³·mol⁻¹；' +
       'R = ' + pm(r.R_molar, r.s_R, 2) + ' cm³·mol⁻¹。';
@@ -202,7 +254,8 @@ function renderState(s) {
   $('dataFile').textContent = s.data_file || '';
   const dir = $('dataDir');
   if (dir) dir.value = (s.config && s.config.data_dir) || '';
-  setStatus('数据文件：' + (s.data_file || '—'));
+  // 默认是空表（服务器不再自动载入示例），状态栏直接把「待输入」写出来。
+  setStatus(statusFor(s, '数据文件：' + (s.data_file || '—')));
   renderResults(s);
   renderWarnings(s);
   drawChart();
@@ -272,6 +325,16 @@ function applyImportedRows(rows, source) {
 }
 
 async function importFromDir(rel) {
+  // 本工具导出的数据表（<学号-姓名>-偶极矩-数据.xlsx/.csv）走「整表回读」通道；
+  // 其余文件仍是课程「数据处理表」布局，走 /api/import/read，两条通道互不影响。
+  if (/-数据\.(xlsx|xlsm|csv)$/i.test(String(rel || ''))) {
+    try {
+      await importTable(await fileFromDir(rel));
+    } catch (e) {
+      toast('回读失败：' + e.message, 6000);
+    }
+    return;
+  }
   busy(true, '读取文件…');
   try {
     const r = await api('/api/import/read?path=' + encodeURIComponent(rel));
@@ -283,6 +346,13 @@ async function importFromDir(rel) {
 }
 
 async function importFromPath(abs) {
+  // 绝对路径没有对应的字节读取端点（/api/fileb64 只限浏览目录内），
+  // 而课程解析器遇到本工具导出的「-数据.xlsx」会把换算列当原始列静默读错，
+  // 所以这里明确拒绝并指路，不猜。
+  if (/-数据\.(xlsx|xlsm|csv)$/i.test(String(abs || ''))) {
+    toast('这是本工具导出的数据表，请用「回读数据表」按钮整表回读', 6000);
+    return;
+  }
   busy(true, '读取文件…');
   try {
     const r = await api('/api/import/read?path=' + encodeURIComponent(abs));
@@ -334,7 +404,7 @@ async function boot() {
       $('btnHome').href = home;
       $('btnHome').style.display = '';
     }
-    setStatus('就绪');
+    setStatus(statusFor(s, '就绪'));
     if (window.PcalDraft) {
       await PcalDraft.init({
         key: 'pcal-draft-dipole-v1',
@@ -398,6 +468,101 @@ async function doExport() {
   }
 }
 
+/* 把计算结果导出成数据表（xlsx 多工作表 / csv 长表） */
+async function exportTable(fmt) {
+  busy(true, '导出数据表…');
+  setStatus('导出中…');
+  try {
+    const r = await api('/api/export_data?fmt=' + encodeURIComponent(fmt), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: readConfig(), data: readData() }),
+    });
+    busy(false);
+    setStatus('已导出数据表');
+    toast('已导出：' + r.path + (r.note ? '（' + r.note + '）' : ''), 7000);
+  } catch (e) {
+    busy(false);
+    setStatus('导出失败：' + e.message, 'err');
+    toast('导出失败：' + e.message, 5000);
+  }
+}
+
+/* ---------------------------------------------------------------- 回读数据表
+ * 把本工具导出的 .xlsx / .csv 整表读回来（原始读数 + 实验条件 + 处理参数一起）。
+ * 与「导入数据文件」（课程「数据处理2.xlsx」分列解析，/api/import）是两条
+ * 独立通道：那个读课程原始表；这个读我们自己导出的带表头数据表，
+ * 一次恢复整份实验。后端 /api/import_table 只解析不落盘，保存仍由
+ * 「保存数据」负责。
+ */
+function toB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const CHUNK = 0x8000;              // 逐字节拼接在几 MB 文件上会很慢
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+/* 数据目录里的数据表要按字节取（文本端点读 xlsx 会解出乱码） */
+async function fileFromDir(rel) {
+  const r = await api('/api/fileb64?rel=' + encodeURIComponent(rel));
+  const bin = atob(r.b64 || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return new File([bytes], r.name || String(rel).split('/').pop());
+}
+
+async function importTable(file = null) {
+  const f = file || ($('tableInput').files && $('tableInput').files[0]);
+  if (!f) { toast('先选择一个数据表（.xlsx / .csv）'); return; }
+  busy(true, '回读数据表…');
+  setStatus('回读数据表…');
+  try {
+    const buf = await f.arrayBuffer();
+    const r = await api('/api/import_table', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        b64: toB64(buf), name: f.name,
+        config: readConfig(), data: readData(),
+      }),
+    });
+    // 顺序要紧：先落 DATA 再 fillConfig/fillData，否则渲染用的是旧读数
+    DATA = r.data;
+    fillConfig(r.config || readConfig());
+    fillData(DATA);
+    await recalc();
+    const info = r.info || {};
+    const cnt = info.counts || {};
+    const rep = info.repeat || {};
+    const bits = [];
+    if (cnt.solutions) bits.push('溶液 ' + cnt.solutions + ' 组');
+    if (rep.solutions) bits.push('平行 ' + rep.solutions + ' 次');
+    setStatus('已回读数据表');
+    toast('已回读 ' + f.name + '：' + (bits.join('、') || '无数据'), 5000);
+    const warns = r.warnings || [];
+    const hint = $('tableHint');
+    if (warns.length) {
+      hint.textContent = warns.join('；');
+      hint.style.color = 'var(--err)';
+    } else {
+      hint.textContent = '数据表已完整回读（读数、实验条件与处理参数全部恢复，'
+        + 'ε/P̄/μ 等换算值由内核重算），可以直接继续改。';
+      hint.style.color = '';
+    }
+  } catch (e) {
+    setStatus('回读失败：' + e.message, 'err');
+    toast('回读失败：' + e.message, 6000);
+    $('tableHint').textContent = '回读失败：' + e.message;
+    $('tableHint').style.color = 'var(--err)';
+  } finally {
+    busy(false);
+    if ($('tableInput')) $('tableInput').value = '';
+  }
+}
+
 async function saveDefault() {
   busy(true, '保存中…');
   try {
@@ -439,6 +604,13 @@ async function loadSample() {
 async function importFile() {
   const f = $('fileInput').files[0];
   if (!f) { toast('先选择一个 xlsx/csv 文件'); return; }
+  if (/-数据\.(xlsx|xlsm|csv)$/i.test(String(f.name || ''))) {
+    // 文件名带「-数据」后缀 = 本工具导出的数据表 → 走整表回读通道，
+    // 千万别用课程处理表解析器去猜（会把 x/ε 换算列静默读成原始列）。
+    await importTable(f);
+    $('fileInput').value = '';
+    return;
+  }
   busy(true, '读取文件…');
   try {
     const buf = await f.arrayBuffer();
@@ -489,6 +661,10 @@ function deleteRow(i) {
 function bindUI() {
   $('btnCalc').onclick = recalc;
   $('btnExport').onclick = doExport;
+  $('btnXlsx').onclick = () => exportTable('xlsx');
+  $('btnCsv').onclick = () => exportTable('csv');
+  $('btnImportTable').onclick = () => $('tableInput').click();
+  $('tableInput').onchange = () => importTable();
   $('btnSaveDefault').onclick = saveDefault;
   $('btnSaveData').onclick = saveData;
   $('btnSample').onclick = loadSample;

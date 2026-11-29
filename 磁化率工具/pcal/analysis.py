@@ -106,14 +106,18 @@ def format_results(results):
     str
         格式化的字符串
     """
+    def f(v, spec='{:.3e}'):
+        return spec.format(v) if v is not None else '—'
+
     lines = []
-    lines.append(f"温度: {results['temperature_C']:.1f}°C = {results['temperature_K']:.2f} K")
-    lines.append(f"莫尔盐比磁化率: {results['chi_std']:.3e} m³·kg⁻¹")
+    lines.append(f"温度: {f(results['temperature_C'], '{:.1f}')}°C = "
+                 f"{f(results['temperature_K'], '{:.2f}')} K")
+    lines.append(f"莫尔盐比磁化率: {f(results['chi_std'])} m³·kg⁻¹")
     lines.append("")
 
     for name, sample in results['samples'].items():
         lines.append(f"{name}:")
-        lines.append(f"  比磁化率 χ: {sample['chi_mass']:.3e} m³·kg⁻¹")
+        lines.append(f"  比磁化率 χ: {f(sample['chi_mass'])} m³·kg⁻¹")
         if sample['chi_m'] is not None:
             lines.append(f"  摩尔磁化率 χ_m: {sample['chi_m']:.3e} m³·mol⁻¹")
             if sample['mu'] is not None:

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import socket
@@ -36,6 +37,8 @@ sys.path.insert(0, ROOT)
 from pcal import dissolution as ds            # noqa: E402
 from pcal.jsonutil import core_json_dumps
 from pcal import plotting                     # noqa: E402
+from pcal import exportdata                   # noqa: E402  数据表导出
+from pcal import importdata                   # noqa: E402  数据表整表回读
 from pcal.analysis import (Analysis, SUBSTANCES, PERSIST_KEYS, default_config,
                            default_config_with_saved, default_round)  # noqa: E402
 from pcal import report as rpt                # noqa: E402
@@ -245,6 +248,266 @@ def _fit_payload(an):
     }
 
 
+# ---------------------------------------------------------------- 数据目录浏览
+def _browse_dir(query=None, cfg=None):
+    """当前浏览目录：请求参数 ＞ config.data_dir ＞ 推导默认。
+
+    与 ``/api/files``、``/api/scan`` 同一口径：目录由前端显式给出或来自
+    settings，不接受「按绝对路径读任意文件」——具体文件一律走目录内的
+    **相对路径**（见 ``dataloc.resolve_rel``）。
+    """
+    asked = str(((query or {}).get('dir') or [''])[0] or '').strip()
+    if asked:
+        return asked
+    saved = str((cfg or {}).get('data_dir') or '').strip()
+    if not saved:
+        with LOCK:
+            saved = str((STATE.get('config') or {}).get('data_dir') or '').strip()
+    return _default_data_dir()
+
+
+def _file_b64(query):
+    """GET /api/fileb64：把浏览目录里的数据表读成 base64（xlsx 回读用）。
+
+    只读端点，且**只允许浏览目录内部 + 白名单后缀 + 体积上限**：
+    路径先过 ``dataloc.resolve_rel``（拒绝 ``../`` 穿越）。前端拿到字节后
+    交给 /api/import_table 解析，本模块原来就没有「按绝对路径读任意文件」的
+    端点，这里也不新加。
+    """
+    with LOCK:
+        cfg = STATE.get('config')
+    d = _browse_dir(query, cfg)
+    rel = str((query.get('rel') or [''])[0] or '').strip()
+    path = dataloc.resolve_rel(d, rel) if (d and rel) else ''
+    if not path or not os.path.isfile(path):
+        return {'ok': False, 'error': '找不到文件：%s' % rel}
+    if not path.lower().endswith(tuple(e.lower() for e in dataloc.DATA_EXTS)):
+        return {'ok': False, 'error': '不是数据文件：%s' % rel}
+    size = os.path.getsize(path)
+    if size > MAX_BODY_BYTES:
+        return {'ok': False,
+                'error': '文件太大（%.1f MB）：%s' % (size / 1048576.0, rel)}
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    return {'ok': True, 'name': os.path.basename(path), 'rel': rel,
+            'dir': os.path.abspath(d), 'size': size,
+            'b64': base64.b64encode(raw).decode('ascii')}
+
+
+# ---------------------------------------------------------------- 配置白名单
+def _coerce(cfg, patch):
+    """把数据表读回来的配置并进当前配置：只认 ``default_config()`` 里的键。
+
+    表里的陌生列名（比如别人手写的表）不该悄悄变成配置项——
+    ``Analysis`` 只读它认识的键，多出来的键会一路写进 settings 快照里。
+    """
+    base = default_config()
+    out = dict(cfg or {})
+    for key, value in (patch or {}).items():
+        if key not in base or key == 'rounds':
+            continue
+        ref = base[key]
+        if isinstance(ref, bool):
+            out[key] = bool(value)
+        elif isinstance(ref, (int, float)) and not isinstance(ref, bool):
+            num = _num_or(value)
+            if num is None:
+                # 空单元格 → None（「留空＝自动」是有意义的状态）；
+                # 读不懂的文字 → 保持当前值，不拿脏数据去算。
+                out[key] = None if value in (None, '') else ref
+            else:
+                out[key] = int(round(num)) if isinstance(ref, int) else num
+        elif ref is None:
+            num = _num_or(value)
+            out[key] = num if num is not None else value
+        else:
+            out[key] = value
+    return out
+
+
+def _num_or(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- 数据表导出
+def _locked(path):
+    """文件是否正被别的程序占着（Word/Excel 的 ~$ 临时文件，或写不进去）。"""
+    d, f = os.path.dirname(path), os.path.basename(path)
+    if os.path.exists(os.path.join(d, '~$' + f)):
+        return True
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, 'a+b'):
+            return False
+    except OSError:
+        return True
+
+
+def _data_target(path):
+    """数据表允许覆盖同名文件（它是中间产物），只有被 Excel 占用时才换名。"""
+    if not _locked(path):
+        return path, ''
+    base, ext = os.path.splitext(path)
+    for i in range(2, 52):
+        cand = '%s(%d)%s' % (base, i, ext)
+        if not _locked(cand):
+            return cand, '同名数据表正被 Excel 打开，已改名为 %s' % os.path.basename(cand)
+    return path, ''
+
+
+def _next_numbered(path, max_tries=50):
+    """落盘真的抛了 PermissionError 之后换个带序号的名字重试。
+
+    ``_data_target`` 只看「能不能打开」，Windows 上被别的程序以共享读方式占着时
+    看不出来，于是真正写下去才失败；这里不再判原路径的状态，直接找一个没用过的
+    序号名，保证重试不会又写回同一个文件。
+    """
+    root, ext = os.path.splitext(path)
+    for i in range(2, max_tries + 2):
+        cand = '%s (%d)%s' % (root, i, ext)
+        if not os.path.exists(cand) and not _locked(cand):
+            return cand, '目标文件正被 Excel/Word 占用，已改名为 %s' % os.path.basename(cand)
+    return path, ''
+
+
+def _export_data(cfg, data, fmt='xlsx'):
+    """POST /api/export_data：把当前数据与结果写成 xlsx / csv 数据表。
+
+    只读分析结果，不回写 settings.json、不动数据文件。写进与报告同一个
+    输出目录（``OUT_DIR/<学号-姓名-溶解热>/``），表和报告一起拷走。
+    """
+    fmt = 'csv' if str(fmt).lower() == 'csv' else 'xlsx'
+    base, datasets, an = build_state({'config': cfg, 'rounds': data})
+    with LOCK:
+        STATE['config'] = base
+        STATE['datasets'] = datasets
+        STATE['analysis'] = an
+    name = _safe_filename(_report_filename(base))
+    stem = os.path.splitext(name)[0]
+    path = exportdata.suggest_path(os.path.join(OUT_DIR, stem), stem, fmt)
+    path, note = _data_target(path)
+    try:
+        exportdata.write(an, path, fmt, datasets)
+    except PermissionError:
+        path, extra = _next_numbered(path)
+        exportdata.write(an, path, fmt, datasets)
+        note = '；'.join(x for x in (note, extra) if x)
+    return dict(ok=True, path=path, fmt=fmt, note=note)
+
+
+# ---------------------------------------------------------------- 数据表回读
+def _import_table(payload, cfg):
+    """POST /api/import_table：把导出的 xlsx/csv 数据表读回轮次与配置。
+
+    **纯读**：绝不写 settings.json、不写数据文件（落盘是 /api/export 与
+    「存为默认」的事）。表里没有的项沿用 payload 里当前的值，
+    配置按 ``default_config()`` 白名单过滤。
+    返回的 ``data`` 是本模块的形状：轮次列表（每轮带内联曲线文本）。
+    """
+    try:
+        raw = base64.b64decode(payload.get('b64') or '')
+    except Exception as exc:                         # noqa: BLE001
+        raise ValueError('文件内容不是合法的 base64：%s' % exc)
+    name = str(payload.get('name') or '')
+    rounds = payload.get('data')
+    if rounds is None:
+        rounds = payload.get('rounds')
+    if rounds is None:
+        with LOCK:
+            rounds = (STATE.get('config') or {}).get('rounds') or []
+    data_dir = str((cfg or {}).get('data_dir') or '').strip() or _default_data_dir()
+    res = importdata.read(name, raw, rounds, cfg, data_dir)
+    # 两边都要过白名单：调用方传来的 config（界面上拼的）与表里读回的配置，
+    # 只留 default_config() 里有的键；轮次是 data，不混进 config。
+    merged = _coerce(_coerce(default_config(), cfg), res['config'])
+    merged.pop('rounds', None)
+    return dict(ok=True, name=name, data=res['data'], config=merged,
+                info=res['info'], warnings=res['warnings'])
+
+
+# ---------------------------------------------------------------- 图表预览
+#: 预览图种类 → 说明（前端下拉框与 _preview 共用这一份口径）
+PREVIEW_KINDS = ('curve', 'params', 'fit')
+
+
+def _placeholder(text='尚无计算结果'):
+    """没有数据时也回一张 PNG：``<img>`` 拿到 JSON 会变成破图，看不出原因。"""
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
+    ax.text(0.5, 0.5, str(text)[:80], ha='center', va='center')
+    ax.axis('off')
+    return plotting.figure_png(fig)
+
+
+def _pick_round(an, query):
+    rounds = getattr(an, 'rounds', None) or []
+    if not rounds:
+        return None
+    idx = 0
+    try:
+        idx = int(((query or {}).get('i') or ['0'])[0])
+    except (TypeError, ValueError):
+        idx = 0
+    return rounds[min(max(idx, 0), len(rounds) - 1)]
+
+
+def _render_preview(kind, an, query=None):
+    """把一张图画成 PNG 字节。绘图函数与报告完全同一套（不另开一条画图路径）。"""
+    if an is None:
+        return _placeholder('尚未计算：先选数据文件并「重新计算」')
+    if kind == 'fit':
+        if getattr(an, 'fit', None) is None:
+            return _placeholder('尚未算出积分溶解热的拟合结果')
+        fig = plotting.make_fit_figure(an.fit, an.diff)
+    elif kind == 'params':
+        it = _pick_round(an, query)
+        if it is None:
+            return _placeholder('没有可用的数据轮次')
+        fig = plotting.make_params_figure(it, it.get('software_Q_kJ'))
+    elif kind == 'curve':
+        it = _pick_round(an, query)
+        if it is None:
+            return _placeholder('没有可用的数据轮次')
+        fig = plotting.make_figure(it['data'], it['reynolds_diss'],
+                                   it['reynolds_heat'], it['fit1'], it['fit2'],
+                                   it['fit3'])
+    else:
+        return _placeholder('未知的图类型：%s（可用：%s）'
+                            % (kind, '/'.join(PREVIEW_KINDS)))
+    return plotting.figure_png(fig)
+
+
+def _preview(kind, cfg=None, data=None, query=None):
+    """GET /api/preview：渲染一张预览图 → PNG 字节。
+
+    ``cfg`` / ``data`` 都为空时用界面上最近一次计算的结果（``STATE``）——
+    前端总在 /api/calc 之后刷图，没必要为一张图把上千行读数再算一遍；
+    传了 payload 就按 payload 现算（测试与「未计算先看图」两条路径）。
+    """
+    if cfg is None and data is None:
+        with LOCK:
+            an = STATE.get('analysis')
+        return _render_preview(kind, an, query)
+    rounds = data if data is not None else (cfg or {}).get('rounds') or []
+    if not rounds:
+        with LOCK:
+            an = STATE.get('analysis')
+        return _render_preview(kind, an, query)
+    try:
+        _base, _datasets, an = build_state({'config': cfg or {}, 'rounds': rounds})
+    except Exception as exc:                         # noqa: BLE001
+        return _placeholder('无法计算：%s' % exc)
+    return _render_preview(kind, an, query)
+
+
 # ---------------------------------------------------------------- HTTP
 def pick_folder(initial=None, title=None):
     """弹出系统「选择文件夹」窗口，返回绝对路径；取消时返回 ''。
@@ -346,6 +609,16 @@ class Handler(BaseHTTPRequestHandler):
                 q = urllib.parse.parse_qs(u.query)
                 d = (q.get('dir') or [''])[0]
                 return self._json(_files_index(d))
+            if path == '/api/fileb64':
+                q = urllib.parse.parse_qs(u.query)
+                return self._json(_file_b64(q))
+            if path == '/api/preview':
+                q = urllib.parse.parse_qs(u.query)
+                kind = (q.get('kind') or ['curve'])[0]
+                # 建图 + savefig + 取回 bytes 必须整段串行（pyplot 是进程级单例）
+                with PREVIEW_LOCK:
+                    png = _preview(kind, None, None, q)
+                return self._send(200, png, 'image/png')
 
             if path == '/api/fitplot':
                 return self._fitplot()
@@ -355,11 +628,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
         try:
             if u.path == '/api/calc':
                 return self._calc(self._body())
             if u.path == '/api/export':
                 return self._export(self._body())
+            if u.path == '/api/export_data':
+                body = self._body()
+                cfg = body.get('config') or {}
+                data = body.get('data')
+                if data is None:
+                    data = body.get('rounds')
+                fmt = (q.get('fmt') or [body.get('fmt') or 'xlsx'])[0]
+                with EXPORT_LOCK:
+                    return self._json(_export_data(cfg, data or [], fmt))
+            if u.path == '/api/import_table':
+                body = self._body()
+                return self._json(_import_table(body, body.get('config') or {}))
             if u.path == '/api/settings':
                 return self._save_settings(self._body())
             return self._json({'ok': False, 'error': 'not found: ' + u.path}, 404)
@@ -438,14 +724,17 @@ class Handler(BaseHTTPRequestHandler):
                            'saved': {k: cfg.get(k) for k in PERSIST_KEYS if k in cfg}})
 
     def _fitplot(self):
+        """GET /api/fitplot：Qs–n₀ 拟合图（保留给老书签用，等价于 /api/preview?kind=fit）。
+
+        画图只有一条路径：这里直接复用 ``_render_preview``，不再各画一份。
+        """
         an = STATE.get('analysis')
         if an is None or an.fit is None:
             return self._json({'ok': False, 'error': '尚未计算'}, 400)
         # 建图 + savefig + 取回 bytes 必须整段串行：pyplot 是进程级单例，
         # 并发会互相 close/覆盖对方的 figure。
         with PREVIEW_LOCK:
-            fig = plotting.make_fit_figure(an.fit, an.diff)
-            png = plotting.figure_png(fig)
+            png = _render_preview('fit', an)
         return self._send(200, png, 'image/png')
 
     def _calc(self, payload):

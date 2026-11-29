@@ -46,6 +46,19 @@ INTRO_IMG = os.path.join(ASSETS, '引言图.jpg')
 MATH = lambda s: ('m', s)          # 表格里的公式单元格
 
 
+def _ok(v):
+    """这一项到底算出来了没有（None / NaN / inf 都算「还没有」）。
+
+    默认首屏是空表（服务器不再自动载入示例），残缺数据时内核把算不出的量
+    给成 NaN（见 dipole._f）。这里判的是「能不能举数值算例」：不能就只写
+    公式本身，绝不把 nan 印进报告。
+    """
+    try:
+        return bool(np.isfinite(float(v)))
+    except (TypeError, ValueError):
+        return False
+
+
 # ---------------------------------------------------------------- 数字格式
 
 
@@ -229,14 +242,19 @@ def _sec_x(rb, r):
         ('t', 'm_{1}', ITALIC), ' 和溶液总质量 ', ('t', 'm_{2}', ITALIC),
         '，摩尔分数由下式计算（以 1 号溶液为例）：',
     ], keep_next=True)
-    s1 = r['solutions'][0]
-    rb.equation(r'x=\frac{m_{1}/M_{2}}{m_{1}/M_{2}+(m_{2}-m_{1})/M_{1}}'
-                r'=\frac{%.3f/%.3f}{%.3f/%.3f+(%.3f-%.3f)/%.3f}=%.4f'
-                % (s1['m1'], r['M2'], s1['m1'], r['M2'],
-                   s1['m2'], s1['m1'], r['M1'], s1['x']))
+    # 只填了一部分读数时可能一组「齐全」的溶液都没有（默认首屏就是空表）：
+    # 这时不举 1 号溶液为例（会 IndexError），只给公式本身。
+    s1 = r['solutions'][0] if r['solutions'] else None
+    if s1 and _ok(s1['x']):
+        rb.equation(r'x=\frac{m_{1}/M_{2}}{m_{1}/M_{2}+(m_{2}-m_{1})/M_{1}}'
+                    r'=\frac{%.3f/%.3f}{%.3f/%.3f+(%.3f-%.3f)/%.3f}=%.4f'
+                    % (s1['m1'], r['M2'], s1['m1'], r['M2'],
+                       s1['m2'], s1['m1'], r['M1'], s1['x']))
+    else:
+        rb.equation(r'x=\frac{m_{1}/M_{2}}{m_{1}/M_{2}+(m_{2}-m_{1})/M_{1}}')
     rb.para('后文将会讨论，本实验的主要误差来源是拟合的不确定度，'
             '故不计算摩尔分数的不确定度。')
-    rows = [[str(s['no']), k(s['m1'], 3), k(s['m2'], 3), '%.4f' % s['x']]
+    rows = [[str(s['no']), k(s['m1'], 3), k(s['m2'], 3), k(s['x'], 4)]
             for s in r['solutions']]
     rb.caption('表1  各溶液原始数据及摩尔分数')
     rb.table(['编号', 'm_{1} / g', 'm_{2} / g', 'x'], rows,
@@ -266,24 +284,27 @@ def _sec_eps(rb, r, png_eps):
              widths_cm=[2.0, 2.9, 2.9, 2.9, 2.9], keep_together=True)
 
     rb.heading('3.2.2 介电常数的计算', 3)
-    rb.para(['本实验的温度为 ', ('t', 'T', ITALIC), ' = %.1f ℃ = %.2f K。'
-             % (r['T_c'], r['T_K']),
+    rb.para(['本实验的温度为 ', ('t', 'T', ITALIC), ' = %s ℃ = %s K。'
+             % (k(r['T_c'], 1), k(r['T_K'], 2)),
              '虽然温度会有一定波动，但并不是本实验的主要误差来源（见 4.1.2），'
              '故可将温度视为常数。首先按手册公式计算环己烷的介电常数：'],
             keep_next=True)
-    rb.equation(r'ε_{环}=2.023-0.0016\times(T-293)=%.4f' % r['eps_cyc'])
+    rb.equation(r'ε_{环}=2.023-0.0016\times(T-293)=%s' % k(r['eps_cyc'], 4))
     rb.para('然后计算分布电容和空气电容：', keep_next=True)
     rb.equation(r"C_{分}=C'_{空}-\frac{C'_{环}-C'_{空}}{ε_{环}-1}=%s\ pF"
                 % k(r['C_dist'], 2))
     rb.equation(r"C₀=\frac{C'_{环}-C'_{空}}{ε_{环}-1}=%s\ pF" % k(r['C0'], 2))
-    s1 = r['solutions'][0]
+    s1 = r['solutions'][0] if r['solutions'] else None
     rb.para('故各溶液的介电常数为：', keep_next=True)
-    rb.equation(r"ε=\frac{C'_{样}-C_{分}}{C₀}=\frac{%s-%s}{%s}=%.2f"
-                % (k(s1['c_mean'], 2), k(r['C_dist'], 2), k(r['C0'], 2),
-                   s1['eps']))
+    if s1 and _ok(s1['c_mean']) and _ok(s1['eps']):
+        rb.equation(r"ε=\frac{C'_{样}-C_{分}}{C₀}=\frac{%s-%s}{%s}=%.2f"
+                    % (k(s1['c_mean'], 2), k(r['C_dist'], 2), k(r['C0'], 2),
+                       s1['eps']))
+    else:
+        rb.equation(r"ε=\frac{C'_{样}-C_{分}}{C₀}")
     rb.para('各溶液的计算结果如表3所示。同理，本实验的主要误差来源是线性拟合，'
             '故不计算介电常数的不确定度。')
-    rows = [[str(s['no']), '%.2f' % s['eps']] for s in r['solutions']]
+    rows = [[str(s['no']), k(s['eps'], 2)] for s in r['solutions']]
     rb.caption('表3  各溶液介电常数计算结果')
     rb.table(['编号', 'ε'], rows, widths_cm=[2.4, 3.0], keep_together=True)
 
@@ -343,11 +364,11 @@ def _sec_rho(rb, r, png_rho):
              ' 的原始数据如表5所示。'])
     rb.caption('表5  比重瓶测量原始数据')
     rb.table(['m_{0} / g', 'm_{w1} / g', 'm_{w2} / g', 'm_{B} / g'],
-             [[k(py['m0'], 3), k(mw[0], 3),
+             [[k(py['m0'], 3), k(mw[0], 3) if mw else '—',
                k(mw[1], 3) if len(mw) > 1 else '—', k(py['mB'], 3)]],
              widths_cm=[2.9, 2.9, 2.9, 2.9], keep_together=True)
-    rb.para(['温度仍取 ', ('t', 'T', ITALIC), ' = %.1f ℃。由水的密度多项式算得 '
-             % r['T_c'], ('t', 'ρ_{w}', ITALIC), ' = %s g·cm^{-3}，'
+    rb.para(['温度仍取 ', ('t', 'T', ITALIC), ' = %s ℃。由水的密度多项式算得 '
+             % k(r['T_c'], 1), ('t', 'ρ_{w}', ITALIC), ' = %s g·cm^{-3}，'
              % k(r['rho_w'], 6),
              '故正丁醇密度的计算公式为：'], keep_next=True)
     rb.equation(r'ρ_{B}=\frac{m_{B}-m_{0}}{m_{w}-m_{0}}ρ_{w}=%s\ g\cdot cm^{-3}'

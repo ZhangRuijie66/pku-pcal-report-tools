@@ -168,18 +168,20 @@ def _num(v, default=None):
 
 
 def _normalize_data(data):
+    # 非 dict / 缺字段一律退化成「空数据」（键齐全、读数为空），
+    # **不再回退成示例数据**：清空某个字段就该是空的，不能被 2025 年
+    # 参照值悄悄填回。要示例数据请走「载入示例数据」（/api/sample）。
     if not isinstance(data, dict):
-        return phase.sample_data()
+        return phase.empty_data()
 
     def fnum(v):
         v = _num(v)
         return v if v is not None and abs(v) < 1e12 else None
 
     out = dict(data)
+    out.setdefault('note', '')
     for key in ('n_cyclohexane', 'n_ethanol'):
-        if key in out:
-            v = fnum(out[key])
-            out[key] = v if v is not None else phase.sample_data()[key]
+        out[key] = fnum(out.get(key))
     curve = []
     for b in out.get('curve') or []:
         m1, m2, n = fnum(b.get('m1')), fnum(b.get('m2')), fnum(b.get('n'))
@@ -211,7 +213,9 @@ def _current_data():
             return _normalize_data(load_data(DATA_FILE))
         except (OSError, ValueError):
             pass
-    return phase.sample_data()
+    # 无已保存数据文件：当前数据为「空」（键齐全、读数为空）。
+    # 默认不再载入内置示例数据，避免把 2025 年参照值当成自己的读数。
+    return _normalize_data(None)
 
 
 def _analysis(cfg, data=None, force=False):
@@ -267,19 +271,27 @@ def _preview(kind, cfg, data, query):
         plt.close(fig)
         return buf.getvalue()
 
+    def nodata():
+        fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
+        ax.text(0.5, 0.5, 'no data', ha='center', va='center')
+        ax.axis('off')
+        return png(fig)
+
+    curve = an['curve']
     if kind == 'curve':
-        has_removed = bool(an['curve']['removed'])
-        return png(plotting.make_curve_figure(
-            an['curve'], 'fit_all' if has_removed else 'fit'))
-    if kind == 'curve_refit' and an['curve']['removed']:
-        return png(plotting.make_curve_figure(an['curve'], 'fit'))
+        has_removed = bool(curve['removed'])
+        which = 'fit_all' if has_removed else 'fit'
+        if not curve.get(which):      # 数据待输入：工作曲线还没拟合出来
+            return nodata()
+        return png(plotting.make_curve_figure(curve, which))
+    if kind == 'curve_refit' and curve['removed']:
+        if not curve.get('fit'):
+            return nodata()
+        return png(plotting.make_curve_figure(curve, 'fit'))
     if kind == 'phase':
         return png(plotting.make_phase_figure(an['rows'], an['azeotrope'],
                                               an['mode']))
-    fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-    ax.text(0.5, 0.5, 'no data', ha='center', va='center')
-    ax.axis('off')
-    return png(fig)
+    return nodata()
 
 
 # ---------------------------------------------------------------- 导出
@@ -320,6 +332,11 @@ def _export(cfg, data):
 
 def _export_locked(cfg, data):
     an = _analysis(cfg, data)
+    if not an['curve'].get('fit'):
+        # 空数据（工作曲线还没拟合出来）导不出有意义的报告：
+        # 给友好错误而不是让 report.py 在半路 KeyError/TypeError 崩掉。
+        raise ValueError('还没有可计算的数据：工作曲线有效点不足（少于 4 个）。'
+                         '请先点「载入示例数据」或录入你自己的数据再导出报告。')
     # 导出报告**不写数据文件**：保存由 /api/data 负责。原来这里会
     # save_data(DATA_FILE, STATE['data'])，于是「载入示例 → 计算 → 一键生成报告」
     # 会把用户真实的实验读数整个替换成示例数据，前端却只提示"报告已生成"。

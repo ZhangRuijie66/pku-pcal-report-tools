@@ -135,6 +135,18 @@ code{background:#f2f4f7;padding:1px 5px;border-radius:4px;font-size:12px}
       <div id="rounds"></div>
       <button class="btn" id="btnAddRound" style="width:100%">+ 添加一轮数据</button>
       <p class="hint">把该实验目录下的 dissolutiondata-*.csv 按实验先后顺序排列（累加法要求顺序不能乱）。</p>
+      <div style="display:flex;gap:6px;margin-top:10px">
+        <button class="btn" id="btnXlsx" style="flex:1" title="写到报告同一个文件夹">导出数据表 .xlsx</button>
+        <button class="btn" id="btnCsv" style="flex:1">导出 .csv</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:6px">
+        <button class="btn" id="btnImportTable" style="flex:1">回读数据表 .xlsx / .csv</button>
+        <input type="file" id="tableInput" accept=".xlsx,.xlsm,.csv" style="display:none">
+      </div>
+      <p class="hint" id="tableHint">数据表带<strong>全部原始读数</strong>（每轮整条
+        t–ΔT 曲线）、六个取点与全部实验条件，回读后与导出前的计算逐位一致；
+        曲线随表读回，换台电脑、原文件不在也能接着算。「结果」表是算出来的派生量，
+        回读时不读它，一律按曲线重算。</p>
     </div>
 
     <div class="card">
@@ -227,6 +239,19 @@ code{background:#f2f4f7;padding:1px 5px;border-radius:4px;font-size:12px}
     </div>
 
     <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <h2 style="margin:0;flex:1">图表预览（服务端出图，与报告里的图同源）</h2>
+        <select id="chartKind" style="flex:0 0 250px">
+          <option value="curve">ΔT–t 曲线 + 等面积雷诺校正</option>
+          <option value="params">课程软件参数面板（报告图 2）</option>
+          <option value="fit">Q<sub>s</sub>–n₀ 拟合图（报告图 3）</option>
+        </select>
+      </div>
+      <div class="chartbox"><img id="previewImg" alt="图表预览" style="width:100%;display:block"></div>
+      <p class="hint" id="previewHint">先选数据文件并「重新计算」，这里就会出图。</p>
+    </div>
+
+    <div class="card">
       <h2>积分溶解热与经验方程拟合</h2>
       <div id="results" class="msg">点击「重新计算」</div>
       <div id="fitChart" class="chartbox" style="margin-top:10px"></div>
@@ -242,6 +267,7 @@ code{background:#f2f4f7;padding:1px 5px;border-radius:4px;font-size:12px}
 <div class="toast" id="toast"></div>
 
 <script src="/static/files.js"></script>
+<script src="/static/draft.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

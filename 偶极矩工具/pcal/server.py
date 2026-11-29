@@ -26,12 +26,15 @@ sys.path.insert(0, ROOT)
 from pcal import dipole, plotting                      # noqa: E402
 from pcal.jsonutil import core_json_dumps
 from pcal import dataloc                              # noqa: E402
+from pcal import exportdata                            # noqa: E402
 from pcal import filepick                             # noqa: E402
+from pcal import importdata                            # noqa: E402
 from pcal import report as rpt                         # noqa: E402
 from pcal import profile
 from pcal import workspace
 from pcal.atomicio import atomic_write_json
-from pcal.analysis import (DATA_FILENAME, DEFAULT_DATA_FILE,  # noqa: E402
+from pcal.analysis import (DATA_FILENAME, DEFAULT_DATA_DIR,  # noqa: E402
+                           DEFAULT_DATA_FILE,
                            IMPORT_DIR_CANDIDATES, PERSIST_KEYS, data_file_for,
                            default_config, default_config_with_saved,
                            load_data, save_data)
@@ -141,7 +144,11 @@ def _current_data():
             return _normalize_data(load_data(path))
         except (OSError, ValueError):
             pass
-    return dipole.sample_data()
+    # 没有已保存数据文件 → **空数据**（键齐全、读数为空），不再是示例数据。
+    # 以前这里回退 dipole.sample_data()，网页一打开就把 2025 年那批参考报告
+    # 读数显示成自己的数据，没留神就导出报告。要示例请走「载入示例数据」
+    # （GET /api/sample，只回数据、不落盘）。
+    return dipole.empty_data()
 
 
 def _analysis(cfg, data=None, force=False):
@@ -166,6 +173,7 @@ def _summary(an):
         cfg = default_config()
     if data is None:
         data = _current_data()
+    empty = dipole.is_empty_data(data)
     return {
         'ok': True,
         'config': cfg,
@@ -176,7 +184,12 @@ def _summary(an):
         'data_file': _data_path(cfg),
         'data': data,
         'result': an,
-        'warnings': an['warnings'],
+        # 空表是首屏的正常状态（不再自动载入示例）：内核只会给「不足 3 组」
+        # 这类技术性提醒，这里在最前面补一句人话，界面警告卡第一行就说明
+        # 现在是待输入状态（与表面吸附/蒸气压/磁化率同一口径）。
+        'warnings': (['尚未录入实验数据（当前为空）：可点「载入示例数据」，'
+                      '或导入课程原始表、手工填写、回读数据表后再计算、导出报告。']
+                     if empty else []) + list(an['warnings']),
         'out_dir': OUT_DIR,
         'template': TEMPLATE,
         'report_name': _report_filename(cfg),
@@ -195,14 +208,36 @@ def _preview(kind, cfg, data):
         plt.close(fig)
         return buf.getvalue()
 
+    def placeholder(text):
+        """未知图型时的兜底图（正常路径走不到这里，见前端 chartKind 的两个选项）。"""
+        fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
+        ax.text(0.5, 0.5, text, ha='center', va='center', fontsize=13,
+                color='#98a2b3')
+        ax.axis('off')
+        return png(fig)
+
+    # 空表/一格有效读数都没有时，plotting 自己会返回占位图
+    # （见 plotting._empty_figure），预览区因此不会因为「还没录数据」就报错。
     if kind == 'eps_fit':
         return png(plotting.make_eps_figure(an))
     if kind == 'rho_fit':
         return png(plotting.make_rho_figure(an))
-    fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-    ax.text(0.5, 0.5, 'no data', ha='center', va='center')
-    ax.axis('off')
-    return png(fig)
+    return placeholder('未知图型：%s' % kind)
+
+
+def _guard_empty_export(data, what):
+    """空数据不许导出：挡在最前面给一句人话。
+
+    由 do_POST 的异常兜底 :meth:`Handler._error` 统一回 400 + {ok:false,error}，
+    前端 toast 显示——不是 500，也不会留下一份通篇「—」的半截产物。
+    ``what`` 说清导出的对象（'报告' / '数据表'）。
+    """
+    cur = _normalize_data(data if data is not None else _current_data())
+    if dipole.is_empty_data(cur):
+        raise ValueError('还没有可导出%s的数据：当前一格实验读数都没有。'
+                         '请先点「载入示例数据」，或导入课程原始表、手工填写、'
+                         '回读数据表后再导出%s。' % (what, what))
+    return cur
 
 
 # ---------------------------------------------------------------- 导出
@@ -242,6 +277,9 @@ def _export(cfg, data):
 
 
 def _export_locked(cfg, data):
+    # 空数据先挡下来：报告通篇是「—」和空表，对用户没有意义，而 report 里
+    # 深层的 KeyError/TypeError 消息也更不友好（见 _guard_empty_export）。
+    _guard_empty_export(data, '报告')
     an = _analysis(cfg, data)
     # 导出报告**不写数据文件**：保存由 /api/data 负责。原来这里会
     # save_data(DATA_FILE, STATE['data'])，于是「载入示例 → 计算 → 一键生成报告」
@@ -266,6 +304,43 @@ def _export_locked(cfg, data):
     except Exception as exc:                         # noqa: BLE001
         logs.append('工作区快照写入失败：%s' % exc)
     return dict(ok=True, path=out, note=note, logs=logs, figures=plots)
+
+
+def _data_target(path):
+    """数据表允许覆盖同名文件（它是中间产物），只有被 Excel 占用时才换名。"""
+    if not _locked(path):
+        return path, ''
+    base, ext = os.path.splitext(path)
+    for i in range(2, 52):
+        cand = '%s(%d)%s' % (base, i, ext)
+        if not _locked(cand):
+            return cand, '同名数据表正被 Excel 打开，已改名为 %s' % os.path.basename(cand)
+    return path, ''
+
+
+def _export_data(cfg, data, fmt='xlsx'):
+    """把计算结果导出成 xlsx / csv 数据表。只读，不回写数据 JSON。
+
+    偶极矩的内核输出不带原始平行读数与 config（与表面吸附不同），
+    交给 exportdata 前先用 attach 把它们挂到分析结果上。
+    """
+    fmt = 'csv' if str(fmt).lower() == 'csv' else 'xlsx'
+    # 空数据导出来的表整张是空格，回读时又会被 importdata 判成「没有完整行」
+    # 而报错——同样挡在最前面给一句人话（400，不是 500）。
+    _guard_empty_export(data, '数据表')
+    data_n = _normalize_data(data if data is not None else _current_data())
+    an = exportdata.attach(_analysis(cfg, data_n), data_n, cfg)
+    name = _safe_filename(_report_filename(cfg))
+    stem = os.path.splitext(name)[0]
+    out_dir = os.path.join(OUT_DIR, stem)
+    path = exportdata.suggest_path(out_dir, stem, fmt)
+    path, note = _data_target(path)
+    try:
+        exportdata.write(an, path, fmt)
+    except PermissionError:
+        path, note = _unique_path(path)
+        exportdata.write(an, path, fmt)
+    return dict(ok=True, path=path, fmt=fmt, note=note)
 
 
 # ---------------------------------------------------------------- 数据文件
@@ -381,6 +456,33 @@ def _read_import(path):
             'path': full}
 
 
+def _file_b64(query):
+    """GET /api/fileb64：把数据目录里的文件读成 base64（给 xlsx 整表回读用）。
+
+    与 /api/import/read 同一套限制：只允许数据目录内部（``?dir=`` 可覆盖）
+    + dataloc.DATA_EXTS 白名单后缀 + 体积上限，路径先过 dataloc.resolve_rel
+    （拒绝 ../ 穿越），不提供「按绝对路径读任意本地文件」的能力。
+    前端拿到字节后走 /api/import_table 解析（本工具导出的数据表）；
+    课程处理表仍走 /api/import/read，两条通道互不影响。
+    """
+    d = _data_dir(query)
+    rel = str((query.get('rel') or [''])[0] or '').strip()
+    path = dataloc.resolve_rel(d, rel) if (d and rel) else ''
+    if not path or not os.path.isfile(path):
+        return {'ok': False, 'error': '找不到文件：%s' % rel}
+    if not path.lower().endswith(tuple(e.lower() for e in dataloc.DATA_EXTS)):
+        return {'ok': False, 'error': '不是数据文件：%s' % rel}
+    size = os.path.getsize(path)
+    if size > MAX_BODY_BYTES:
+        return {'ok': False,
+                'error': '文件太大（%.1f MB）：%s' % (size / 1048576.0, rel)}
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    return {'ok': True, 'name': os.path.basename(path), 'rel': rel,
+            'dir': os.path.abspath(d), 'size': size,
+            'b64': base64.b64encode(raw).decode('ascii')}
+
+
 # ---------------------------------------------------------------- 导入
 def _parse_bytes(raw, fname):
     """把一份 xlsx/csv 的字节解析成 ``{solutions, cyclo, butanol}``。
@@ -454,6 +556,31 @@ def _parse_text(text):
     rows = dipole.parse_numeric_rows(text)
     return {'solutions': [{'m1': r[0], 'm2': r[1]} for r in rows],
             'cyclo': None, 'butanol': None}
+
+
+def _import_table(payload, cfg):
+    """POST /api/import_table：把本工具导出的 xlsx/csv 数据表读回读数与配置。
+
+    与 /api/import（kind=file，读课程「数据处理2.xlsx」原始处理表）是**两条
+    通道**：这里只认「导出数据表」按钮导出的表，表头对不上就报错（错误里
+    会说明该走哪个入口）。
+
+    纯读：只返回 data/config，绝不写数据 JSON / settings.json —— 落盘仍由
+    /api/data、/api/settings 负责（与 exportdata 的只读口径一致）。
+    表里没有的项沿用 payload 里当前的 data，不清空。
+    """
+    raw = base64.b64decode(payload.get('b64') or '')
+    name = str(payload.get('name') or '')
+    base = _normalize_data(payload.get('data')) if payload.get('data') else \
+        _normalize_data(_current_data())
+    res = importdata.read(name, raw, base)
+    data = res['data']
+    # 只回填表里真有的配置项；其余沿用当前值（_coerce 保证键都在白名单里）
+    merged = dict(cfg)
+    merged.update(res['config'])
+    merged = _coerce(default_config(), {'config': merged})
+    return dict(ok=True, name=name, data=data, config=merged,
+                info=res['info'], warnings=res['warnings'])
 
 
 # ---------------------------------------------------------------- HTTP
@@ -539,6 +666,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/import/read':
                 # 从数据文件夹里读一份 xlsx/csv（不必再经浏览器上传）
                 return self._json(_read_import((q.get('path') or [''])[0]))
+            if path == '/api/fileb64':
+                # 数据目录内的文件按字节取（xlsx 数据表整表回读用）
+                return self._json(_file_b64(q))
             if path == '/api/preview':
                 cfg = STATE.get('config') or _config_from()
                 data = STATE.get('data') or _current_data()
@@ -563,6 +693,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 cfg = _config_from(body)
                 return self._json(_export(cfg, body.get('data')))
+            if u.path == '/api/export_data':
+                body = self._body()
+                cfg = _config_from(body)
+                fmt = (q.get('fmt') or ['xlsx'])[0]
+                return self._json(_export_data(cfg, body.get('data'), fmt))
             if u.path == '/api/settings':
                 cfg = _config_from(self._body())
                 data = save_settings(cfg)
@@ -586,6 +721,10 @@ class Handler(BaseHTTPRequestHandler):
                 kind = (q.get('kind') or ['file'])[0]
                 body = self._body()
                 return self._json(_import(kind, body))
+            if u.path == '/api/import_table':
+                # 只认本工具导出的数据表（与 /api/import 的课程处理表严格分开）
+                body = self._body()
+                return self._json(_import_table(body, _config_from(body)))
             return self._json({'ok': False, 'error': 'not found: ' + u.path}, 404)
         except BodyTooLarge as exc:
             return self._json({'ok': False, 'error': str(exc)}, 413)

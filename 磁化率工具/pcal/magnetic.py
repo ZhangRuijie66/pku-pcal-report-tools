@@ -76,8 +76,12 @@ def mass_magnetic_susceptibility(chi_std, m_std, delta_m_sample, delta_m_std, m_
     Returns
     -------
     float
-        样品的比磁化率 (m³·kg⁻¹)
+        比磁化率 (m³·kg⁻¹)
     """
+    if None in (chi_std, m_std, delta_m_sample, delta_m_std, m_sample):
+        return None      # 待输入：标定链上任何一环缺读数，结果留空而不是崩
+    if delta_m_std == 0 or m_sample == 0:
+        return None
     return chi_std * m_std * delta_m_sample / (delta_m_std * m_sample)
 
 
@@ -98,7 +102,14 @@ def molar_magnetic_susceptibility(chi_mass, M):
     float
         摩尔磁化率 (m³·mol⁻¹)
     """
+    if chi_mass is None:
+        return None
     return chi_mass * M * 1e-3  # g→kg
+
+
+def _num(v):
+    """把界面上的空串/缺键统一成 None，数字原样通过。"""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
 def magnetic_moment(chi_m, T_K):
@@ -118,6 +129,8 @@ def magnetic_moment(chi_m, T_K):
     float or None
         分子磁矩 (μ_B)，若 χ_m < 0 则返回 None（反磁性物质）
     """
+    if chi_m is None or T_K is None:
+        return None
     if chi_m < 0:
         return None  # 反磁性物质无永久磁矩
     return 797.7 * math.sqrt(chi_m * T_K)
@@ -140,6 +153,8 @@ def unpaired_electrons(chi_m, T_K):
     float or None
         未成对电子数，若 χ_m < 0 则返回 None（反磁性物质）
     """
+    if chi_m is None or T_K is None:
+        return None
     if chi_m < 0:
         return None  # 反磁性物质无未成对电子
     val = 797.7**2 * chi_m * T_K + 1
@@ -163,6 +178,8 @@ def delta_mass(m_zero, m_field):
     float
         质量变化 (g)
     """
+    if m_zero is None or m_field is None:
+        return None
     return m_field - m_zero
 
 
@@ -198,11 +215,14 @@ def process_sample(data, T_K, sample_name, chi_std, m_std, delta_m_std,
     dict
         包含 χ_mass, χ_m, μ, n 的结果字典
     """
-    m_zero = data['m_zero']
-    m_field = data['m_field']
-    m_sample = m_zero - m_tube_zero          # 样品的净质量（扣空管）
+    m_zero = _num(data.get('m_zero'))
+    m_field = _num(data.get('m_field'))
+    m_sample = (m_zero - m_tube_zero
+                if m_zero is not None and m_tube_zero is not None else None)
 
-    delta_m_sample = delta_mass(m_zero, m_field) - delta_m_tube
+    d_raw = delta_mass(m_zero, m_field)
+    delta_m_sample = (d_raw - delta_m_tube
+                      if d_raw is not None and delta_m_tube is not None else None)
 
     chi_mass = mass_magnetic_susceptibility(
         chi_std, m_std, delta_m_sample, delta_m_std, m_sample
@@ -242,27 +262,31 @@ def process_all(data_dict):
     dict
         包含所有计算结果的字典
     """
-    T_C = data_dict['temperature_C']
-    T_K = T_C + 273.15
+    T_C = _num(data_dict.get('temperature_C'))
+    T_K = T_C + 273.15 if T_C is not None else None
 
     # 莫尔盐标样的比磁化率
-    chi_std = mohr_salt_susceptibility(T_K)
+    chi_std = (mohr_salt_susceptibility(T_K) if T_K is not None else None)
 
     # 空管数据
-    tube = data_dict['tube']
-    m_tube_zero = tube['m_zero']
-    m_tube_field = tube['m_field']
+    tube = data_dict.get('tube') or {}
+    m_tube_zero = _num(tube.get('m_zero'))
+    m_tube_field = _num(tube.get('m_field'))
     delta_m_tube = delta_mass(m_tube_zero, m_tube_field)
 
     # 莫尔盐标样
-    mohr = data_dict['mohr_salt']
-    m_mohr_zero = mohr['m_zero']
-    m_mohr_field = mohr['m_field']
+    mohr = data_dict.get('mohr_salt') or {}
+    m_mohr_zero = _num(mohr.get('m_zero'))
+    m_mohr_field = _num(mohr.get('m_field'))
     delta_m_mohr = delta_mass(m_mohr_zero, m_mohr_field)
 
-    # 扣除空管后的标样质量变化
-    delta_m_std = delta_m_mohr - delta_m_tube
-    m_std = m_mohr_zero - m_tube_zero  # 标样的净质量
+    # 扣除空管后的标样质量变化（任一读数缺失 → None，交给「待输入」）
+    delta_m_std = (delta_m_mohr - delta_m_tube
+                   if delta_m_mohr is not None and delta_m_tube is not None
+                   else None)
+    m_std = (m_mohr_zero - m_tube_zero
+             if m_mohr_zero is not None and m_tube_zero is not None
+             else None)  # 标样的净质量
 
     results = {
         'temperature_C': T_C,
@@ -332,6 +356,30 @@ def sample_data():
             'm_field': 10.4972,
         },
     }
+
+
+def empty_data():
+    """空数据形状（默认「待输入」状态）：键与 sample_data 一致、读数全空。
+
+    服务器在 STATE 与已保存数据文件都为空时回退到它——打开网页不再自动
+    把 2025 年参照读数当成当前数据；示例只经界面「载入示例数据」显式获取。
+    """
+    return {
+        'temperature_C': None,
+        'tube': {},
+        'mohr_salt': {},
+    }
+
+
+def is_empty_data(data):
+    """没有任何可用称量读数即判「待输入」。"""
+    if not isinstance(data, dict):
+        return True
+    for key in ('tube', 'mohr_salt', '硫酸铜', '亚铁氰化钾', '未知样'):
+        row = data.get(key) or {}
+        if _num(row.get('m_zero')) is not None or _num(row.get('m_field')) is not None:
+            return False
+    return True
 
 
 if __name__ == '__main__':

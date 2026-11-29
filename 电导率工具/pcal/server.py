@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import base64
+import copy
 import io
 import json
 import os
@@ -29,7 +31,9 @@ sys.path.insert(0, ROOT)
 from pcal import conduct                         # noqa: E402
 from pcal.jsonutil import core_json_dumps
 from pcal import dataloc                         # noqa: E402
+from pcal import exportdata                      # noqa: E402
 from pcal import filepick                        # noqa: E402
+from pcal import importdata                      # noqa: E402
 from pcal import plotting                        # noqa: E402
 from pcal import report as rpt                   # noqa: E402
 from pcal import profile
@@ -102,6 +106,12 @@ def _json_default(o):
 
 
 # ---------------------------------------------------------------- 计算
+#: /api/data 与数据表回读共用的标量字段白名单（与 电导率数据.json 的键一致）
+DATA_SCALARS = ('temp_c', 'kcl_label_uS', 'kcl_theory_uS',
+                'cell_constant_label', 'cell_constant', 'kcl_after_uS',
+                'kappa_w_uS', 'compensation')
+
+
 def _config_from(payload=None):
     cfg = default_config_with_saved(load_settings())
     if payload:
@@ -116,6 +126,65 @@ def _config_from(payload=None):
                     value = ref
             cfg[key] = value
     return cfg
+
+
+def _coerce(cfg, payload):
+    """config 白名单过滤（同 /api/state 那套，供 /api/import_table 复用）：
+    只收 default_config() 认识且能合理转型的键，表里带进来的野键一律丢掉。"""
+    base = default_config()
+    for key, value in (payload.get('config') or {}).items():
+        if key not in base:
+            continue
+        ref = cfg.get(key, base[key])
+        if isinstance(ref, bool):
+            cfg[key] = bool(value)
+        elif isinstance(ref, (int, float)) and not isinstance(ref, bool):
+            try:
+                cfg[key] = float(value) if value not in (None, '') else ref
+            except (TypeError, ValueError):
+                cfg[key] = ref
+        else:
+            cfg[key] = value
+    return cfg
+
+
+def _data_from_payload(cfg, payload_data):
+    """把请求体里的 data 片段并进**当前磁盘数据**（与 /api/data 同一套白名单
+    与 solutions 合并语义），但**纯读**：绝不落盘（写盘仍由 /api/data 负责）。"""
+    data, _path, _warnings = conduct.load_data_ex(cfg.get('data_dir'))
+    if not isinstance(payload_data, dict):
+        return data
+    for key in DATA_SCALARS:
+        if key in payload_data:
+            data[key] = payload_data[key]
+    if isinstance(payload_data.get('solutions'), dict):
+        for sk, sv in payload_data['solutions'].items():
+            if isinstance(sv, dict):
+                data['solutions'].setdefault(sk, {}).update(sv)
+    if isinstance(payload_data.get('combo'), dict):
+        data['combo'] = dict(payload_data['combo'])
+    return data
+
+
+def _analysis_with_data(cfg, data):
+    """用给定的 data 跑一遍 Analysis（不读盘、不写盘），供数据表导出用。
+
+    计算失败时返回 None —— 「结果」表只是核对用的推算值，
+    不该因为它算不出来就把整张数据表导不出来。
+    """
+    an = Analysis(cfg)
+    an.data = copy.deepcopy(data)
+    an.data_dir = cfg.get('data_dir')
+    an.data_path = None
+    for sol in an.data.get('solutions', {}).values():
+        if isinstance(sol, dict):
+            sol.setdefault('conc', [])
+            sol.setdefault('kappa', [])
+    try:
+        an.compute()
+    except Exception:                              # noqa: BLE001
+        return None
+    return an
 
 
 def _analysis(cfg, force=False):
@@ -356,6 +425,49 @@ def _file_info(query):
     }
 
 
+def _browse_dir(query=None, cfg=None):
+    """当前浏览目录：请求参数 ＞ config（数据目录）＞ 推导默认。"""
+    asked = str(((query or {}).get('dir') or [''])[0] or '').strip()
+    if asked:
+        return asked
+    cfg = cfg or STATE.get('config') or {}
+    d = str(cfg.get('data_dir') or '').strip()
+    if d:
+        return d
+    return dataloc.find_data_dir(ROOT, extra=DATA_DIR_CANDIDATES,
+                                 tool_subdirs=('样例数据',))
+
+
+def _file_b64(query):
+    """GET /api/fileb64：把浏览目录里的数据文件读成 base64（给 xlsx 数据表用）。
+
+    与 /api/file/info 同一套限制：只允许数据目录内部 + dataloc.DATA_EXTS
+    白名单后缀 + 体积上限，路径先过 dataloc.resolve_rel（拒绝 ../ 穿越），
+    **不提供按绝对路径读任意文件的能力**。前端拿到字节后走
+    /api/import_table 解析（与表面吸附 v1.3.8 同形）。
+    """
+    with LOCK:
+        cfg = STATE.get('config')
+    d = _browse_dir(query, cfg)
+    rel = str((query.get('rel') or [''])[0] or '').strip()
+    if not d:
+        return {'ok': False, 'error': '还没有设置数据目录'}
+    path = dataloc.resolve_rel(d, rel)
+    if not path or not os.path.isfile(path):
+        return {'ok': False, 'error': '找不到文件：%s' % rel}
+    if not path.lower().endswith(tuple(e.lower() for e in dataloc.DATA_EXTS)):
+        return {'ok': False, 'error': '不是数据文件：%s' % rel}
+    size = os.path.getsize(path)
+    if size > MAX_BODY_BYTES:
+        return {'ok': False,
+                'error': '文件太大（%.1f MB）：%s' % (size / 1048576.0, rel)}
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    return {'ok': True, 'name': os.path.basename(path), 'rel': rel,
+            'dir': os.path.abspath(d), 'size': size,
+            'b64': base64.b64encode(raw).decode('ascii')}
+
+
 # ---------------------------------------------------------------- 预览图
 def _preview(kind, cfg, query):
     an = _analysis(cfg)
@@ -438,6 +550,65 @@ def _export_locked(cfg):
     except Exception as exc:                         # noqa: BLE001
         logs.append('工作区快照写入失败：%s' % exc)
     return dict(ok=True, path=out, note=note, logs=logs, figures=plots)
+
+
+# ---------------------------------------------------------------- 数据表导出/回读
+def _data_target(path):
+    """数据表允许覆盖同名文件（它是中间产物），只有被 Excel 占用时才换名。"""
+    if not _locked(path):
+        return path, ''
+    base, ext = os.path.splitext(path)
+    for i in range(2, 52):
+        cand = '%s(%d)%s' % (base, i, ext)
+        if not _locked(cand):
+            return cand, '同名数据表正被 Excel 打开，已改名为 %s' \
+                % os.path.basename(cand)
+    return path, ''
+
+
+def _export_data(cfg, payload_data, fmt='xlsx'):
+    """POST /api/export_data：把当前读数 + 结果导出成 xlsx / csv 数据表。
+
+    只读：不回写 电导率数据.json、不碰 settings.json，也不带共享数据的
+    组内统计（外部数据不进表）。界面上还没保存的编辑也一起写进表。
+    """
+    fmt = 'csv' if str(fmt).lower() == 'csv' else 'xlsx'
+    data = _data_from_payload(cfg, payload_data)
+    an = _analysis_with_data(cfg, data)
+    name = _safe_filename(_report_filename(cfg))
+    stem = os.path.splitext(name)[0]
+    out_dir = os.path.join(OUT_DIR, stem)
+    path = exportdata.suggest_path(out_dir, stem, fmt)
+    path, note = _data_target(path)
+    try:
+        exportdata.write(data, cfg, path, fmt, an=an)
+    except PermissionError:
+        path, note = _unique_path(path)
+        exportdata.write(data, cfg, path, fmt, an=an)
+    return dict(ok=True, path=path, fmt=fmt, note=note)
+
+
+def _import_table(payload, cfg):
+    """POST /api/import_table：把导出的 xlsx/csv 数据表读回读数与配置。
+
+    纯读：只返回 data/config，绝不写 电导率数据.json 或 settings ——
+    落盘仍由 /api/data 负责。表里没有的项沿用 payload/当前值；
+    config 走白名单过滤（_coerce），共享数据的路径/组内统计不参与回读。
+    """
+    b64 = payload.get('b64') or ''
+    try:
+        raw = base64.b64decode(b64)
+    except Exception as exc:                         # noqa: BLE001
+        raise ValueError('数据表内容无法解码（base64）：%s' % exc)
+    name = str(payload.get('name') or '')
+    base = _data_from_payload(cfg, payload.get('data'))
+    res = importdata.read(name, raw, base)
+    # 只回填表里真有的配置项；其余沿用当前值（_coerce 保证键都在白名单里）
+    merged = dict(cfg)
+    merged.update(res['config'])
+    merged = _coerce(merged, {'config': merged})
+    return dict(ok=True, name=name, data=res['data'], config=merged,
+                info=res['info'], warnings=res['warnings'])
 
 
 # ---------------------------------------------------------------- HTTP
@@ -526,6 +697,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(_files(q))
             if path == '/api/file/info':
                 return self._json(_file_info(q))
+            if path == '/api/fileb64':
+                return self._json(_file_b64(q))
             if path == '/api/shared':
                 return self._json(_load_shared(query=q))
             return self._json({'ok': False, 'error': 'not found: ' + path}, 404)
@@ -534,6 +707,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
         try:
             if u.path == '/api/calc':
                 cfg = _config_from(self._body())
@@ -542,6 +716,14 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == '/api/export':
                 cfg = _config_from(self._body())
                 return self._json(_export(cfg))
+            if u.path == '/api/export_data':
+                body = self._body()
+                cfg = _config_from(body)
+                fmt = str(body.get('fmt') or (q.get('fmt') or ['xlsx'])[0])
+                return self._json(_export_data(cfg, body.get('data'), fmt))
+            if u.path == '/api/import_table':
+                body = self._body()
+                return self._json(_import_table(body, _config_from(body)))
             if u.path == '/api/settings':
                 cfg = _config_from(self._body())
                 data = save_settings(cfg)
@@ -564,9 +746,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 紧接着取留证路径：load_data_ex 每次调用都会重置这个状态，
                 # 而下面 _analysis() 内部还会再读一次数据文件，晚取就丢了。
                 corrupt_path = conduct.last_corrupt_path()
-                for key in ('temp_c', 'kcl_label_uS', 'kcl_theory_uS',
-                            'cell_constant_label', 'cell_constant',
-                            'kcl_after_uS', 'kappa_w_uS', 'compensation'):
+                for key in DATA_SCALARS:
                     if key in payload:
                         data[key] = payload[key]
                 if isinstance(payload.get('solutions'), dict):

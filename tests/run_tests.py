@@ -45,6 +45,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+# GBK 控制台下打印「✓/✗」会 UnicodeEncodeError 把整个跑测崩掉（2026-11-29
+# 实测：-k magnet 30 用例全过，进度打印却炸）。统一按 UTF-8 输出，
+# 编码不了的字符替换而不是抛错；管道/重定向同样受益。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, 'reconfigure'):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:                                # noqa: BLE001
+            pass
+
 SKIP_BUDGET = 2          # 允许的 skip 个数（见下）
 # 只允许「构建产物还没生成」这一类：`发布/*.zip` 是 gitignore 的产物，
 # 干净 clone 上本来就不存在，对应两项可移植包检查只能 skip。

@@ -117,16 +117,120 @@ def sample_data():
     }
 
 
-def normalize_data(data):
-    """界面/JSON 数据整理成内核格式（缺的字段用示例数据补齐）。"""
-    base = sample_data()
-    out = {}
-    if not isinstance(data, dict):
-        return base
+# ---------------------------------------------------------------- 数据清洗
+def _num(v):
+    """一个读数 → float；缺 / 非数字 / 非有限 → **None**。
+
+    刻意返回 None 而不是 0：0 是一个真实读数（称量恰好读成 0 也要看得见），
+    「没填」和「填了 0」在报告里是两回事，绝不能混。
+    """
+    if v is None or isinstance(v, bool):
+        return None
     try:
-        out['T'] = float(data.get('T'))
+        x = float(v)
     except (TypeError, ValueError):
-        out['T'] = base['T']
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _f(v):
+    """内核算术用的取值：缺读数（None）→ NaN。
+
+    用 NaN 而不是 None 当「这项还没算出来」的占位，是为了让整条计算链照常
+    跑完（任何含 NaN 的式子结果仍是 NaN），不必在每一处算术前判 None。
+    到 JSON 边界 ``pcal/jsonutil.core_json_dumps`` 会把 NaN 写成 null，
+    前端 ``num()``/``pm()``、报告 ``pcal/sigfig`` 统一显示「—」，
+    所以界面和报告里都不会出现 nan。
+    """
+    x = _num(v)
+    return float('nan') if x is None else x
+
+
+def _div(num_, den):
+    """安全除法：分母为 0 → NaN（纯 Python 浮点除 0 会抛 ZeroDivisionError）。
+
+    空数据时 `mw − m0`、`C₀`、`ρ₁` 这些分母可能是 0（用户填了相同读数）而不是
+    NaN，让整项变成「算不出来」比把整个接口打成 500 合适。
+    """
+    if den is None or den == 0:
+        return float('nan')
+    return num_ / den
+
+
+# ---------------------------------------------------------------- 空数据
+def empty_data():
+    """空数据形状（**默认状态**）：键与 :func:`sample_data` 齐全，读数全空。
+
+    服务器在没有已保存数据文件时拿它当「当前数据」。以前回退的是
+    ``sample_data()``，于是网页一打开就把 2025 年那批示例读数显示成自己的
+    数据，没留神就导出 → 报告里全是别人的数（见 server._current_data）。
+    示例现在只能由界面上的「载入示例数据」（``GET /api/sample``）显式载入。
+    """
+    return {
+        'T': None,
+        'c_empty': [],
+        'cyclo': {'c_sample': [], 'rho': None},
+        'solutions': [],
+        'butanol': {'rho_de45': None, 'n': None},
+        'pycno': {'m0': None, 'mw': [], 'mB': None},
+    }
+
+
+def is_empty_data(data):
+    """一格可用读数都没有 → 「尚未录入」。
+
+    判据是**原始输入**里有没有任何能解析成数字的读数（温度、C′空、环己烷、
+    各溶液、正丁醇、比重瓶），不看算出来的量——残缺数据仍算「有数据」，
+    只是内核会另外给出「不足 3 组 / 读数不全」的告警。
+    非 dict（None、字符串、列表）按空处理：这种输入本来就没什么可算的，
+    不该把内置示例掺进来。
+    """
+    if not isinstance(data, dict):
+        return True
+
+    def any_num(vals):
+        return any(_num(v) is not None for v in (vals or []))
+
+    if _num(data.get('T')) is not None or any_num(data.get('c_empty')):
+        return False
+    cyc = data.get('cyclo') or {}
+    if any_num(cyc.get('c_sample')) or _num(cyc.get('rho')) is not None:
+        return False
+    for s in (data.get('solutions') or []):
+        s = s or {}
+        if any(_num(s.get(k)) is not None for k in ('m1', 'm2', 'rho')):
+            return False
+        if any_num(s.get('c_sample')):
+            return False
+    but = data.get('butanol') or {}
+    if (_num(but.get('rho_de45')) is not None
+            or _num(but.get('n')) is not None):
+        return False
+    py = data.get('pycno') or {}
+    if (_num(py.get('m0')) is not None or _num(py.get('mB')) is not None
+            or any_num(py.get('mw'))):
+        return False
+    return True
+
+
+def normalize_data(data):
+    """界面/JSON 数据整理成内核格式。
+
+    ⚠ **缺的字段一律留 None / 空列表，绝不拿示例数据回填**。以前这里是
+    ``base = sample_data()`` 逐项补（连残缺的溶液行都按序号去借示例的
+    m₁/m₂/ρ/C′），于是用户少填一格，报告里就悄悄多出 2025 年别人的读数，
+    而且界面看不出来——静默造假比丢一行更糟。现在：
+
+      · 数字解析失败 / 键缺失 → None；列表缺失 → []（`floats` 跳过非数字项）；
+      · 溶液行整行皆空 → 丢掉（界面上刚点「+ 添加一行」还没填的那行）；
+        填了一部分的行**原样保留**，缺的数字留 None，由 :func:`analyze`
+        把它排除在拟合之外并给出「读数不全」告警；
+      · 数据齐全时输出与改动前**逐位一致**（回归基准 μ=1.6627369 由
+        tests/test_modules.py 钉住）。
+    """
+    if not isinstance(data, dict):
+        return empty_data()
+    out = {}
 
     def floats(vals):
         out_v = []
@@ -139,28 +243,26 @@ def normalize_data(data):
                 out_v.append(v)
         return out_v
 
-    out['c_empty'] = floats(data.get('c_empty')) or base['c_empty']
+    out['T'] = _num(data.get('T'))
+    out['c_empty'] = floats(data.get('c_empty'))
     cyc = data.get('cyclo') or {}
-    out['cyclo'] = {'c_sample': floats(cyc.get('c_sample')) or base['cyclo']['c_sample'],
-                    'rho': float(cyc.get('rho') or base['cyclo']['rho'])}
+    out['cyclo'] = {'c_sample': floats(cyc.get('c_sample')),
+                    'rho': _num(cyc.get('rho'))}
     sols = []
-    for i, s in enumerate(data.get('solutions') or base['solutions']):
+    for s in (data.get('solutions') or []):
         s = s or {}
-        ref = base['solutions'][i] if i < len(base['solutions']) else {}
-        sols.append({'m1': float(s.get('m1') or ref.get('m1') or 0) or None,
-                     'm2': float(s.get('m2') or ref.get('m2') or 0) or None,
-                     'c_sample': floats(s.get('c_sample')) or None,
-                     'rho': float(s.get('rho') or ref.get('rho') or 0) or None})
-    out['solutions'] = [s for s in sols if s['m1'] and s['m2'] and s['c_sample']
-                        and s['rho']]
+        row = {'m1': _num(s.get('m1')), 'm2': _num(s.get('m2')),
+               'c_sample': floats(s.get('c_sample')), 'rho': _num(s.get('rho'))}
+        if (row['m1'] is not None or row['m2'] is not None
+                or row['rho'] is not None or row['c_sample']):
+            sols.append(row)
+    out['solutions'] = sols
     but = data.get('butanol') or {}
-    out['butanol'] = {'rho_de45': float(but.get('rho_de45')
-                                        or base['butanol']['rho_de45']),
-                      'n': float(but.get('n') or base['butanol']['n'])}
-    py = data.get('pycno') or base['pycno']
-    out['pycno'] = {'m0': float(py.get('m0') or base['pycno']['m0']),
-                    'mw': floats(py.get('mw')) or base['pycno']['mw'],
-                    'mB': float(py.get('mB') or base['pycno']['mB'])}
+    out['butanol'] = {'rho_de45': _num(but.get('rho_de45')),
+                      'n': _num(but.get('n'))}
+    py = data.get('pycno') or {}
+    out['pycno'] = {'m0': _num(py.get('m0')), 'mw': floats(py.get('mw')),
+                    'mB': _num(py.get('mB'))}
     return out
 
 
@@ -190,30 +292,38 @@ def parse_numeric_rows(text):
 
 # ---------------------------------------------------------------- 内核
 def _sigma_A(eps1, rho1, s_eps1, s_rho1):
-    t1 = (3.0 * s_eps1 / (eps1 + 2.0) ** 2) / rho1
-    t2 = ((eps1 - 1.0) / (eps1 + 2.0)) * s_rho1 / rho1 ** 2
+    t1 = _div(_div(3.0 * s_eps1, (eps1 + 2.0) ** 2), rho1)
+    t2 = _div(_div(eps1 - 1.0, eps1 + 2.0) * s_rho1, rho1 ** 2)
     return math.sqrt(t1 ** 2 + t2 ** 2)
 
 
 def _sigma_C(eps1, rho1, M1, s_eps1, s_rho1):
-    t1 = (2.0 * s_eps1 / (eps1 + 2.0) ** 3) / rho1
-    t2 = s_rho1 / ((eps1 + 2.0) ** 2 * rho1 ** 2)
+    t1 = _div(_div(2.0 * s_eps1, (eps1 + 2.0) ** 3), rho1)
+    t2 = _div(s_rho1, (eps1 + 2.0) ** 2 * rho1 ** 2)
     return 3.0 * M1 * math.sqrt(t1 ** 2 + t2 ** 2)
+
+
+def _sigma_R(n_d, M2, rho2, s_n, s_rho2):
+    """σ_R：R = (n²−1)/(n²+2)·M₂/ρ 对 n、ρ 的全微分（数据没录入时给 NaN）。"""
+    den = n_d ** 2 + 2.0
+    t1 = _div(_div(6.0 * n_d * s_n, den ** 2), rho2)
+    t2 = _div(_div(n_d ** 2 - 1.0, den) * s_rho2, rho2 ** 2)
+    return M2 * math.sqrt(t1 ** 2 + t2 ** 2)
 
 
 def _A_of(eps1, rho1):
     """Hedestrand 外推的截距 A = (ε₁−1)/((ε₁+2)ρ₁)。"""
-    return (eps1 - 1.0) / (eps1 + 2.0) / rho1
+    return _div(_div(eps1 - 1.0, eps1 + 2.0), rho1)
 
 
 def _B_of(M1, rho1):
     """截距 B = M₁/ρ₁。"""
-    return M1 / rho1
+    return _div(M1, rho1)
 
 
 def _C_of(eps1, rho1, M1):
     """截距 C = 3M₁/((ε₁+2)²ρ₁)。"""
-    return 3.0 * M1 / ((eps1 + 2.0) ** 2 * rho1)
+    return _div(3.0 * M1, (eps1 + 2.0) ** 2 * rho1)
 
 
 def _sigma_P(eps1, rho1, M1, M2, s_eps1, s_rho1, s_a, s_b, a, b):
@@ -233,12 +343,13 @@ def _sigma_P(eps1, rho1, M1, M2, s_eps1, s_rho1, s_a, s_b, a, b):
     B = _B_of(M1, rho1)
     C = _C_of(eps1, rho1, M1)
 
-    # 各量对 (ε₁, ρ₁) 的偏导
-    dA_de = 3.0 / ((eps1 + 2.0) ** 2 * rho1)
-    dA_dr = -(eps1 - 1.0) / ((eps1 + 2.0) * rho1 ** 2)
-    dB_dr = -M1 / rho1 ** 2
-    dC_de = -6.0 * M1 / ((eps1 + 2.0) ** 3 * rho1)
-    dC_dr = -3.0 * M1 / ((eps1 + 2.0) ** 2 * rho1 ** 2)
+    # 各量对 (ε₁, ρ₁) 的偏导（分母一律走 _div：数据没录齐时 rho1/eps1 可能是
+    # 0 或 NaN，纯 Python 浮点除 0 会抛 ZeroDivisionError 把整条链打断）
+    dA_de = _div(3.0, (eps1 + 2.0) ** 2 * rho1)
+    dA_dr = _div(-(eps1 - 1.0), (eps1 + 2.0) * rho1 ** 2)
+    dB_dr = _div(-M1, rho1 ** 2)
+    dC_de = _div(-6.0 * M1, (eps1 + 2.0) ** 3 * rho1)
+    dC_dr = _div(-3.0 * M1, (eps1 + 2.0) ** 2 * rho1 ** 2)
 
     # P = A(M₂ − bB) + aC，对四个独立量的偏导（同源项必须合并）
     dP_de = (M2 - b * B) * dA_de + a * dC_de
@@ -254,38 +365,58 @@ def _sigma_P(eps1, rho1, M1, M2, s_eps1, s_rho1, s_a, s_b, a, b):
 
 
 def analyze(data, cfg=None):
+    """把（可能还没填完的）读数算成一整套处理结果。
+
+    空数据 / 残缺数据都不许抛异常：缺的读数按 NaN 参与运算，算不出的量
+    （C₀、C_分、拟合参数、P̄₂^∞、R、μ）自然成了 NaN，到 JSON 边界变 null、
+    界面与报告里显示「—」，同时 warnings 里给出人话说明差什么。
+    """
     cfg = cfg or {}
     data = normalize_data(data)
-    M1 = float(cfg.get('M1') or 84.159)
-    M2 = float(cfg.get('M2') or 74.121)
-    s_n = float(cfg.get('sigma_n') or 0.0002)
-    s_rho2 = float(cfg.get('sigma_rho2') or 0.00002)
-    s_c_hyp = float(cfg.get('sigma_c_check') or 0.01)
-    s_T_hyp = float(cfg.get('sigma_T_check') or 1.0)
-    lit_mu = float(cfg.get('lit_mu') or LIT_MU)
-    p_atom_frac = float(cfg.get('P_atom_frac') or P_ATOM_FRAC)
+    M1 = _f(cfg.get('M1') or 84.159)
+    M2 = _f(cfg.get('M2') or 74.121)
+    s_n = _f(cfg.get('sigma_n') or 0.0002)
+    s_rho2 = _f(cfg.get('sigma_rho2') or 0.00002)
+    s_c_hyp = _f(cfg.get('sigma_c_check') or 0.01)
+    s_T_hyp = _f(cfg.get('sigma_T_check') or 1.0)
+    lit_mu = _f(cfg.get('lit_mu') or LIT_MU)
+    p_atom_frac = _f(cfg.get('P_atom_frac') or P_ATOM_FRAC)
     warnings = []
 
-    T_c = data['T']
+    T_c = _f(data['T'])
     T_K = T_c + 273.15
     eps_cyc = EPS_CYC_A - EPS_CYC_B * (T_K - EPS_CYC_T0)
 
-    c_empty = _mean(data['c_empty'])
-    c_cyc = _mean(data['cyclo']['c_sample'])
-    C0 = (c_cyc - c_empty) / (eps_cyc - 1.0)
+    c_empty = _f(_mean(data['c_empty']))
+    c_cyc = _f(_mean(data['cyclo']['c_sample']))
+    C0 = _div(c_cyc - c_empty, eps_cyc - 1.0)
     C_dist = c_empty - C0
 
+    # sols 是「界面有什么就摆什么」（残缺行保留，缺的量为 NaN，供报告表格
+    # 显示「—」）；xs/epss/rhos 只收 m₁/m₂/ρ/C′样 齐全的行——拿半截数据
+    # 去拟合出来的 ε₁、ρ₁ 会污染 A/B/C 一直到 μ。
     sols = []
     xs, epss, rhos = [], [], []
+    c_first = None
     for i, s in enumerate(data['solutions'], 1):
         c_mean = _mean(s['c_sample'])
-        x = (s['m1'] / M2) / ((s['m1'] / M2) + (s['m2'] - s['m1']) / M1)
-        eps = (c_mean - C_dist) / C0
-        sols.append({'no': i, 'm1': s['m1'], 'm2': s['m2'], 'x': x,
-                     'c_mean': c_mean, 'rho': s['rho'], 'eps': eps})
-        xs.append(x)
-        epss.append(eps)
-        rhos.append(s['rho'])
+        m1, m2, rho = s['m1'], s['m2'], s['rho']
+        complete = None not in (m1, m2, rho, c_mean) and (
+            (m1 / M2) + ((m2 - m1) / M1) != 0)
+        if complete:
+            x = _div(m1 / M2, (m1 / M2) + (m2 - m1) / M1)
+            eps = _div(c_mean - C_dist, C0)
+            if c_first is None:
+                c_first = c_mean
+        else:
+            x = eps = float('nan')
+        sols.append({'no': i, 'm1': m1, 'm2': m2, 'x': x,
+                     'c_mean': _f(c_mean), 'rho': _f(rho), 'eps': eps})
+        if complete:
+            xs.append(x)
+            epss.append(eps)
+            rhos.append(rho)
+    n_fit = len(xs)
 
     eps_fit = _ols(xs, epss)
     rho_fit = _ols(xs, rhos)
@@ -297,18 +428,18 @@ def analyze(data, cfg=None):
     # ---- 比重瓶
     py = data['pycno']
     rho_w = water_density(T_c)
-    mB, m0 = py['mB'], py['m0']
-    mw = _mean(py['mw'])
-    rhoB_pyc = (mB - m0) / (mw - m0) * rho_w
-    rhoB_de45 = data['butanol']['rho_de45']
-    E_r_pyc = (rhoB_pyc - rhoB_de45) / rhoB_de45 * 100.0
+    mB, m0 = _f(py['mB']), _f(py['m0'])
+    mw = _f(_mean(py['mw']))
+    rhoB_pyc = _div(mB - m0, mw - m0) * rho_w
+    rhoB_de45 = _f(data['butanol']['rho_de45'])
+    E_r_pyc = _div(rhoB_pyc - rhoB_de45, rhoB_de45) * 100.0
 
     # ---- A、B、C 与 P̄₂^∞
-    A = (eps1 - 1.0) / (eps1 + 2.0) / rho1
+    A = _div(_div(eps1 - 1.0, eps1 + 2.0), rho1)
     s_A = _sigma_A(eps1, rho1, s_eps1, s_rho1)
-    B = M1 / rho1
-    s_B = M1 * s_rho1 / rho1 ** 2
-    C = 3.0 * M1 / ((eps1 + 2.0) ** 2 * rho1)
+    B = _div(M1, rho1)
+    s_B = M1 * s_rho1 / rho1 ** 2 if rho1 != 0 else float('nan')
+    C = _div(3.0 * M1, (eps1 + 2.0) ** 2 * rho1)
     s_C = _sigma_C(eps1, rho1, M1, s_eps1, s_rho1)
     P_inf = A * (M2 - b * B) + a * C
     s_P, terms_P = _sigma_P(eps1, rho1, M1, M2, s_eps1, s_rho1, s_a, s_b, a, b)
@@ -323,11 +454,10 @@ def analyze(data, cfg=None):
         zeroed[name] = _sigma_P(eps1, rho1, M1, M2, se, sr, sa, sb, a, b)[0]
 
     # ---- 摩尔折射度 R
-    n_d = data['butanol']['n']
-    R_molar = (n_d ** 2 - 1.0) / (n_d ** 2 + 2.0) * M2 / rhoB_de45
-    s_R = M2 * math.sqrt(
-        (6.0 * n_d * s_n / ((n_d ** 2 + 2.0) ** 2) / rhoB_de45) ** 2
-        + (((n_d ** 2 - 1.0) / (n_d ** 2 + 2.0)) * s_rho2 / rhoB_de45 ** 2) ** 2)
+    n_d = _f(data['butanol']['n'])
+    n_den = n_d ** 2 + 2.0
+    R_molar = _div(_div(n_d ** 2 - 1.0, n_den) * M2, rhoB_de45)
+    s_R = _sigma_R(n_d, M2, rhoB_de45, s_n, s_rho2)
 
     # ---- 偶极矩
     #
@@ -348,7 +478,12 @@ def analyze(data, cfg=None):
             * math.sqrt(s_P_m3 ** 2 + s_R_m3 ** 2) / (2.0 * math.sqrt(dP))
     else:
         mu = s_mu = float('nan')
-        if math.isfinite(P_inf) and math.isfinite(R_molar):
+        if not n_fit:
+            # 一组「读数齐全」的溶液都没有：P̄₂^∞ 与 R 本来就无从算起。
+            # 这时别再补一句「拟合退化」的技术话——下面的组数告警（以及
+            # 服务端 _summary 的「尚未录入实验数据」）已经把现状说清楚了。
+            pass
+        elif math.isfinite(P_inf) and math.isfinite(R_molar):
             warnings.append(
                 'P̄₂^{∞} = %.2f cm³·mol⁻¹ 不大于摩尔折射度 R = %.2f cm³·mol⁻¹，'
                 '转向极化度为负，无法由 Debye 方程求偶极矩；'
@@ -360,13 +495,13 @@ def analyze(data, cfg=None):
                 '无法求偶极矩；请检查溶液数据是否至少 3 组且浓度有差异')
 
     # ---- 4.1.1 末尾：假设每个电容读数有 σ_C′ 的误差
-    inv = 1.0 / (eps_cyc - 1.0)
+    inv = _div(1.0, eps_cyc - 1.0)
     s_Cdist_h = s_c_hyp * math.sqrt((1.0 + inv) ** 2 + inv ** 2)
     s_C0_h = s_c_hyp * math.sqrt(2.0 * inv ** 2)
-    c1 = sols[0]['c_mean'] if sols else c_cyc
-    s_eps_h = math.sqrt((s_c_hyp / C0) ** 2 + (s_Cdist_h / C0) ** 2
-                        + ((c1 - C_dist) * s_C0_h / C0 ** 2) ** 2)
-    s_a_h = s_eps_h / math.sqrt(eps_fit['sxx']) if eps_fit['sxx'] > 0 \
+    c1 = c_first if c_first is not None else c_cyc   # 第一组齐全溶液的 C′均值
+    s_eps_h = math.sqrt(_div(s_c_hyp, C0) ** 2 + _div(s_Cdist_h, C0) ** 2
+                        + (_div((c1 - C_dist) * s_C0_h, C0 ** 2)) ** 2)
+    s_a_h = _div(s_eps_h, math.sqrt(eps_fit['sxx'])) if eps_fit['sxx'] > 0 \
         else float('nan')
     s_P_h = _sigma_P(eps1, rho1, M1, M2, s_eps1, s_rho1, s_a_h, s_b,
                      a, b)[0]
@@ -397,9 +532,12 @@ def analyze(data, cfg=None):
     # ---- 数据质量告警（必须放在所有计算之后，否则退化输入会在跑到这里
     # 之前就崩掉，告警永远执行不到——这正是原来「溶液只剩 1 组时只看到
     # 弹栈、看不到任何提示」的原因）
-    if len(sols) < 3:
-        warnings.append('溶液数据不足 3 组（当前 %d 组），ε–x 与 ρ–x 拟合无意义'
-                        % len(sols))
+    if n_fit < 3:
+        warnings.append('溶液数据不足 3 组（读数齐全的 %d 组，表中共 %d 组），'
+                        'ε–x 与 ρ–x 拟合无意义' % (n_fit, len(sols)))
+    if 0 < n_fit < len(sols):
+        warnings.append('有 %d 组溶液读数不全（m₁/m₂/ρ/C′样 必须齐全），'
+                        '这些组没有参与拟合' % (len(sols) - n_fit))
     if eps_fit.get('degenerate'):
         warnings.append('所有溶液点的组成 x 相同或有效点不足，ε–x 拟合退化')
     elif np.isfinite(eps_fit['r2']) and eps_fit['r2'] < 0.99:

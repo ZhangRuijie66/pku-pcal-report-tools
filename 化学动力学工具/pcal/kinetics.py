@@ -32,6 +32,37 @@ A_GLU = 52.5
 A_FRU = -91.9
 
 
+# ---------------------------------------------------------------- 空数据
+#: 一份数据的**全部键**（空数据与 normalize 之后的形状同键）。
+DATA_KEYS = ('temperature_c', 'sucrose_stock', 'alpha_inf_measured',
+             'alpha_inf_n', 'alpha_inf_sd', 'calibration',
+             'calibration_exclude', 'groups')
+
+
+def empty_data():
+    """空数据结构：键齐全、读数为空 —— 打开界面时的默认状态。
+
+    以前没有已保存数据时回退 ``sample_data()``，于是双击打开就看到 2025 年
+    别人的 5 组读数（表、图、报告里全是示例数字），一不留神就导出了一份
+    「不是自己数据」的报告。现在默认是这份空结构：界面上每张表都是空的，
+    ``analyze`` 直接给出「待输入」一类的告警，要示例数据得自己点。
+
+    键与 ``server._normalize_data`` 的输出一致，所以「空 → 填 → 存 → 读回」
+    来回过一遍形状不变。取值一律用 None / 空列表，绝不用 0 或假读数——
+    0 会被内核当成真实测量参与计算。
+    """
+    return {
+        'temperature_c': None,        # 实验温度 / ℃
+        'sucrose_stock': None,        # 蔗糖母液浓度 / (g·mL⁻¹)
+        'alpha_inf_measured': None,   # α∞ 实验值 / °
+        'alpha_inf_n': 1,             # α∞ 由几次静态读数平均得到
+        'alpha_inf_sd': None,         # 该读数的标准差，未知就是 None（不能是 nan）
+        'calibration': [],            # 旋光度–浓度标定点（c, α, n, sd）
+        'calibration_exclude': [],    # 被剔除的标定点下标
+        'groups': [],                 # 动力学分组（label / 酸浓度 / α–t 数据）
+    }
+
+
 # ---------------------------------------------------------------- 示例数据
 def sample_data():
     """2025 年同一课程实验的完整数据（蔗糖水解，5 个盐酸浓度）。"""
@@ -716,6 +747,13 @@ def analyze(data, cfg=None):
     cfg = dict(cfg or {})
     data = dict(data or {})
     warnings = []
+    # 一条读数都没有（刚打开界面，既没导入也没「载入示例数据」）时先说明白：
+    # 现在是「待输入」，不是算错了。放在最前面，界面上的告警卡片第一条就是它。
+    if not (data.get('calibration') or []):
+        if not any((g.get('data') or []) for g in (data.get('groups') or [])):
+            warnings.append('待输入：当前没有任何实验数据（标定点 0 个、'
+                            '动力学数据点 0 个）。点「载入示例数据」可先看完整'
+                            '流程，或导入 xlsx/csv、手工输入读数。')
     T = float(data.get('temperature_c') or 30.0)
     stock = float(data.get('sucrose_stock') or 0.0)
     c0 = stock / 2.0 if stock else float('nan')

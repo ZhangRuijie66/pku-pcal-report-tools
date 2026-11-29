@@ -6,13 +6,14 @@ const state = {
   config: null, defaults: null, substances: {}, water: null, constants: null,
   rounds: [], views: [], fit: null, active: 0,
   fileList: [], software: {},
+  // 界面上没有输入框、但数据表里带回来的配置项（自动寻点窗口等）。
+  // 每次请求都要把它们并进去，否则「回读数据表 → 重新计算」会把它们丢掉。
+  cfgExtra: {},
 };
-const DRAFT_KEY = 'pcal-draft-dissolution-v1';
-const DRAFT_MAX_AGE = 30 * 864e5;
+/* 草稿统一交给共享组件 web/draft.js（PcalDraft）：30 天有效期、恢复前确认、
+ * debounce 与 beforeunload 兜底都在那边。本模块只负责「怎么读、怎么填」。 */
+const DRAFT_KEY = 'pcal-draft-dissol-v1';
 const undoStack = [];
-let restoringDraft = false;
-let draftReady = false;
-let draftTimer = null;
 
 /* ---------------------------------------------------------------- util */
 function toast(msg, ms = 2600) {
@@ -63,8 +64,21 @@ async function boot() {
   await scanDir(s.default_dir, true);
   setStatus('就绪 · 数据目录 ' + (s.default_dir || '—'));
   await recalc();
-  await maybeRestoreDraft();
-  draftReady = true;
+  drawPreview();          // 还没数据时后端回占位图，比一个破图标的 <img> 好
+  if (window.PcalDraft) {
+    await PcalDraft.init({
+      key: DRAFT_KEY,
+      read: () => ({ config: fullConfig(), data: readData() }),
+      apply: async (d) => {
+        fillConfigForm(d.config || {});
+        if (d.config && d.config.solute) fillSubstances(d.config.solute);
+        state.cfgExtra = extraConfigOf(d.config);
+        fillData(d.data || {});
+        await scanDir($('dataDir').value.trim(), false);
+        await recalc();
+      },
+    });
+  }
 }
 
 function fillSubstances(cur) {
@@ -211,6 +225,53 @@ function readConfigForm() {
   };
 }
 
+/* 界面上没有输入框的配置项（只有数据表 / settings 会带来）：单独留一份，
+ * 每次请求与表单值合并，免得「回读了带自定义寻点窗口的表 → 一改参数就丢」。 */
+const EXTRA_KEYS = ['win_seconds', 'lead_seconds', 'lag_seconds', 'dx'];
+
+function extraConfigOf(cfg) {
+  const out = {};
+  for (const k of EXTRA_KEYS) {
+    if (cfg && cfg[k] !== undefined && cfg[k] !== null) out[k] = cfg[k];
+  }
+  return out;
+}
+
+function fullConfig() {
+  return Object.assign({}, state.cfgExtra || {}, readConfigForm());
+}
+
+/* 本模块的「数据」= 轮次列表（每轮：文件 / 内联曲线文本 / 取点 / 参数）。
+ * readData / fillData 与 draft.js、回读数据表两条通道共用一套快照格式。 */
+function readData() {
+  return {
+    active: state.active,
+    dataDir: $('dataDir').value.trim(),
+    rounds: state.rounds.map((r) => ({
+      index: r.index, enabled: r.enabled !== false, name: r.name, file: r.file,
+      params: r.params || {}, points: r.points || null,
+      solute_mass: (r.solute_mass === undefined ? null : r.solute_mass),
+      ref_Q_kJ: (r.ref_Q_kJ === undefined ? null : r.ref_Q_kJ),
+      note: r.note || '',
+      // 回读数据表带来的内联曲线：草稿里要一起存，否则恢复后
+      // 「原文件不在本机」的那几轮会直接报读不到数据。
+      text: r.text || null,
+    })),
+  };
+}
+
+function fillData(d) {
+  const rounds = Array.isArray((d || {}).rounds) ? d.rounds : [];
+  if (rounds.length) {
+    state.rounds = rounds.map((r, i) => Object.assign(mkRound(i + 1), r));
+  }
+  if (d && typeof d.active === 'number') {
+    state.active = Math.min(d.active, Math.max(0, state.rounds.length - 1));
+  }
+  if (d && d.dataDir) $('dataDir').value = d.dataDir;
+  renderRounds();
+}
+
 /* ---------------------------------------------------------------- 轮次 UI */
 function renderRounds() {
   const host = $('rounds');
@@ -220,16 +281,25 @@ function renderRounds() {
     div.className = 'round' + (i === state.active ? ' active' : '');
     const v = state.views[i];
     const auto = r.points ? false : (v ? v.is_auto : true);
+    // 数据表回读来的轮次：文件可能不在当前数据文件夹（甚至不在本机），
+    // 下拉框里给它补一项，否则界面上看着像「没选文件」。
+    const known = state.fileList.some(f => f.path === r.file);
+    const extraOpt = (r.file && !known)
+      ? `<option value="${esc(r.file)}" selected>${esc(String(r.file).split(/[\\/]/).pop())}`
+        + `${r.text ? '（数据表回读）' : '（不在当前文件夹）'}</option>`
+      : '';
     div.innerHTML = `
       <div class="head">
         <input type="text" value="${esc(r.name)}" data-i="${i}" data-k="name">
         <span class="tag ${auto ? 'auto' : 'ok'}">${auto ? '自动寻点' : '文件记录取点'}</span>
+        ${r.text ? '<span class="tag ok" title="读数随数据表一起读回，不依赖原文件">表内读数</span>' : ''}
       </div>
       <div class="row"><label>数据文件</label>
         <select data-i="${i}" data-k="file" style="flex:1">
           <option value="">— 选择 —</option>
           ${state.fileList.map(f =>
             `<option value="${esc(f.path)}"${r.file === f.path ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}
+          ${extraOpt}
         </select>
       </div>
       <div class="row"><label>溶质质量 /g</label>
@@ -268,6 +338,9 @@ function onRoundField(e) {
   if (k === 'solute_mass') v = v === '' ? null : Number(v);
   state.rounds[i][k] = v;
   if (k === 'file') {
+    // 换了数据文件 = 换了一份原始读数：把「数据表回读」带来的内联曲线丢掉，
+    // 否则服务端会优先用内联文本，选新文件却还算旧数据（静默错数）。
+    state.rounds[i].text = null;
     const sw = swPoints(v);
     if ($('point_source').value === 'file' && sw.points) {
       state.rounds[i].points = sw.points;
@@ -283,15 +356,18 @@ function onRoundField(e) {
 
 /* ---------------------------------------------------------------- 计算 */
 function payloadRounds() {
-  return state.rounds.map(r => ({
+  return state.rounds.map((r, i) => ({
+    index: r.index || (i + 1),
     name: r.name, file: r.file, params: r.params || {}, points: r.points,
     solute_mass: r.solute_mass, ref_Q_kJ: r.ref_Q_kJ, enabled: r.enabled !== false,
+    // 数据表回读带来的内联读数：原文件不在本机时靠它算（见 pcal/importdata.py）
+    text: r.text || null,
   }));
 }
 
 async function recalc() {
-  const payload = { config: readConfigForm(), rounds: payloadRounds() };
-  if (!payload.rounds.some(r => r.file)) { setStatus('请选择数据文件'); return; }
+  const payload = { config: fullConfig(), rounds: payloadRounds() };
+  if (!payload.rounds.some(r => r.file || r.text)) { setStatus('请选择数据文件'); return; }
   try {
     const res = await api('/api/calc', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -303,6 +379,7 @@ async function recalc() {
     setStatus('计算完成 · ' + new Date().toLocaleTimeString());
     showRound(state.active, true);
     renderResults(res);
+    drawPreview();
     saveDraft();
   } catch (err) {
     setStatus('计算失败');
@@ -392,9 +469,9 @@ function renderResults(res) {
   t += '</tbody></table><p class="hint">「软件/kJ」是课程软件在同一取点下给出的溶解热，用于核对。</p>';
   $('roundTable').innerHTML = t;
 
-  // 拟合图（服务端 matplotlib 出图，和报告里的图完全一致）
+  // 拟合图（服务端 matplotlib 出图，和报告里的图完全一致；与「图表预览」同一端点）
   const img = document.createElement('img');
-  img.src = '/api/fitplot?t=' + Date.now();
+  img.src = '/api/preview?kind=fit&t=' + Date.now();
   img.style.width = '100%';
   img.alt = 'Qs-n0 拟合图';
   $('fitChart').innerHTML = '';
@@ -582,70 +659,21 @@ function attachChartEvents(v, tr) {
   svg.addEventListener('pointerleave', () => { const ro = $('readout'); if (ro) ro.style.display = 'none'; });
 }
 
-/* ---------------------------------------------------------------- 草稿与撤销 */
-function draftSnapshot() {
-  return {
-    savedAt: Date.now(),
-    active: state.active,
-    dataDir: $('dataDir').value.trim(),
-    config: readConfigForm(),
-    rounds: state.rounds.map(r => ({
-      index: r.index, enabled: r.enabled !== false, name: r.name, file: r.file,
-      params: r.params || {}, points: r.points, solute_mass: r.solute_mass,
-      ref_Q_kJ: r.ref_Q_kJ,
-    })),
-  };
-}
-
+/* ---------------------------------------------------------------- 草稿与撤销
+ * 草稿的存储、有效期、恢复确认与 beforeunload 兜底都在共享组件 draft.js 里，
+ * 这里的三个函数只是把本模块的 readData / fillData 接过去（保留同名函数，
+ * 老调用点一行不用改）。
+ */
 function saveDraft() {
-  if (!draftReady || restoringDraft || !state.config) return;
-  try {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draftSnapshot()));
-  } catch (e) { /* 隐私模式/配额满：草稿失败不影响正常使用 */ }
+  if (window.PcalDraft) PcalDraft.save();
 }
 
 function scheduleDraft() {
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(saveDraft, 500);
+  if (window.PcalDraft) PcalDraft.schedule();
 }
 
 function clearDraft() {
-  try { localStorage.removeItem(DRAFT_KEY); } catch (e) { /* ignore */ }
-}
-
-async function restoreDraft(draft) {
-  restoringDraft = true;
-  try {
-    fillConfigForm(draft.config || {});
-    if (draft.config && draft.config.solute) fillSubstances(draft.config.solute);
-    if (draft.dataDir) $('dataDir').value = draft.dataDir;
-    if (Array.isArray(draft.rounds) && draft.rounds.length) {
-      state.rounds = draft.rounds.map((r, i) => Object.assign(mkRound(i + 1), r));
-    }
-    state.active = Math.min(draft.active || 0, Math.max(0, state.rounds.length - 1));
-    renderRounds();
-    if (draft.dataDir) {
-      try { await scanDir(draft.dataDir, false); } catch (e) { /* 目录暂时不可用也能恢复 */ }
-    }
-    await recalc();
-    toast('已恢复上次未导出的编辑');
-  } finally {
-    restoringDraft = false;
-  }
-}
-
-async function maybeRestoreDraft() {
-  let raw = null;
-  try { raw = localStorage.getItem(DRAFT_KEY); } catch (e) { return; }
-  if (!raw) return;
-  let draft = null;
-  try { draft = JSON.parse(raw); } catch (e) { clearDraft(); return; }
-  if (!draft || !draft.savedAt) { clearDraft(); return; }
-  if (Date.now() - draft.savedAt > DRAFT_MAX_AGE) { clearDraft(); return; }
-  const when = new Date(draft.savedAt).toLocaleString();
-  if (confirm('发现上次未导出的编辑（' + when + '），是否恢复？\n取消则保留草稿，下次打开再问。')) {
-    await restoreDraft(draft);
-  }
+  if (window.PcalDraft) PcalDraft.clear();
 }
 
 function pushUndoAll() {
@@ -668,6 +696,113 @@ async function undoPoints() {
   }
   await recalc();
   toast('已撤销上一步取点');
+}
+
+/* ---------------------------------------------------------------- 数据表
+ * 导出：把当前配置 + 每轮原始读数 + 结果写成 xlsx / csv（后端 /api/export_data，
+ *       写进与报告同一个输出文件夹）。
+ * 回读：把本工具导出的表整张读回来（/api/import_table，纯读不落盘）。
+ * 与「扫描数据文件夹」是两条通道：那条读课程软件导出的 dissolutiondata-*.csv
+ * （只有曲线与参数），这条读我们自己的表（曲线 + 取点 + 全部实验条件）。
+ */
+function toB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const CHUNK = 0x8000;              // 逐字节拼接在几 MB 文件上会很慢
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+async function exportTable(fmt) {
+  busy(true, '导出数据表…');
+  setStatus('导出数据表…');
+  try {
+    const r = await api('/api/export_data?fmt=' + encodeURIComponent(fmt), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: fullConfig(), data: payloadRounds() }),
+    });
+    busy(false);
+    setStatus('已导出数据表 · ' + (r.fmt || fmt));
+    toast('已导出：' + r.path + (r.note ? '（' + r.note + '）' : ''), 7000);
+  } catch (e) {
+    busy(false);
+    setStatus('导出失败：' + e.message, 'err');
+    toast('导出数据表失败：' + e.message, 6000);
+  }
+}
+
+async function importTable(file = null) {
+  const input = $('tableInput');
+  const f = file || (input && input.files && input.files[0]);
+  if (!f) { toast('先选择一个数据表（.xlsx / .csv）'); return; }
+  busy(true, '回读数据表…');
+  setStatus('回读数据表…');
+  try {
+    const r = await api('/api/import_table', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        b64: toB64(await f.arrayBuffer()), name: f.name,
+        config: fullConfig(), data: readData().rounds,
+      }),
+    });
+    // 顺序要紧：先落轮次与配置，再渲染与计算，否则渲染用的是旧读数
+    state.cfgExtra = extraConfigOf(r.config);
+    fillConfigForm(r.config || {});
+    if (r.config && r.config.solute) fillSubstances(r.config.solute);
+    fillData({ rounds: r.data || [] });
+    await recalc();
+    const info = r.info || {};
+    const cnt = info.counts || {};
+    const bits = [];
+    if (cnt.rounds) bits.push(cnt.rounds + ' 轮数据');
+    if (cnt.points) bits.push(cnt.points + ' 个原始读数');
+    if (info.inline) bits.push('曲线已随表读回（不依赖原文件）');
+    setStatus('已回读数据表 · ' + (info.format || ''));
+    toast('已回读 ' + f.name + '：' + (bits.join('、') || '无数据'), 6000);
+    const warns = r.warnings || [];
+    const hint = $('tableHint');
+    if (hint) {
+      hint.textContent = warns.length ? warns.join('；')
+        : '数据表已完整回读（每轮曲线、取点、参数与实验条件全部恢复），'
+          + '可以直接继续改。';
+      hint.style.color = warns.length ? 'var(--red)' : '';
+    }
+  } catch (e) {
+    setStatus('回读失败：' + e.message, 'err');
+    toast('回读失败：' + e.message, 8000);
+    const hint = $('tableHint');
+    if (hint) { hint.textContent = '回读失败：' + e.message; hint.style.color = 'var(--red)'; }
+  } finally {
+    busy(false);
+    if (input) input.value = '';
+  }
+}
+
+/* ---------------------------------------------------------------- 图表预览 */
+const PREVIEW_HINTS = {
+  curve: '当前轮的 ΔT–t 曲线：两段平台直线外延、B 样条平滑过渡段、等面积区域与两条雷诺垂线',
+  params: '课程软件「溶解热」参数面板的示意图（报告图2）：六个取点 + 当轮全部输入参数',
+  fit: '积分溶解热 Q_s–n₀ 实验点与经验方程拟合（报告图3），注记 Q_s⁰',
+};
+
+function drawPreview() {
+  const img = $('previewImg');
+  if (!img) return;
+  const sel = $('chartKind');
+  const kind = (sel && sel.value) || 'curve';
+  const i = Math.max(0, Number(state.active) || 0);
+  img.src = '/api/preview?kind=' + encodeURIComponent(kind)
+    + '&i=' + i + '&t=' + Date.now();
+  const hint = $('previewHint');
+  if (hint) {
+    hint.textContent = PREVIEW_HINTS[kind] || '';
+    if (kind !== 'fit' && state.views.length) {
+      const v = state.views[i];
+      hint.textContent = (v ? '第 ' + v.name + ' 轮 · ' : '') + (PREVIEW_HINTS[kind] || '');
+    }
+  }
 }
 
 /* ---------------------------------------------------------------- 事件 */
@@ -720,6 +855,11 @@ function bindUI() {
       recalc();
     } catch (e) { toast('扫描失败：' + e.message); }
   });
+  $('btnXlsx').addEventListener('click', () => exportTable('xlsx'));
+  $('btnCsv').addEventListener('click', () => exportTable('csv'));
+  $('btnImportTable').addEventListener('click', () => $('tableInput').click());
+  $('tableInput').addEventListener('change', () => importTable());
+  $('chartKind').addEventListener('change', drawPreview);
   $('whichPoint').addEventListener('change', () => {
     const v = state.views[state.active];
     if (v) $('pointValue').value = v.points[Number($('whichPoint').value)];
@@ -757,6 +897,9 @@ function bindUI() {
   $('btnExport').addEventListener('click', doExport);
   $('btnSaveDefault').addEventListener('click', saveAsDefault);
   $('btnResetDefault').addEventListener('click', resetDefault);
+  // draft.js 在 init() 里也会挂这两个监听；这里再挂一份是为了「boot 还没跑完
+  // （扫描目录慢 / 正在等计算）用户就开始改参数」那段时间的编辑也能进草稿。
+  // 两边都走 PcalDraft.schedule() 的同一个 debounce 定时器，不会重复写盘。
   document.addEventListener('input', scheduleDraft);
   document.addEventListener('change', scheduleDraft);
   document.addEventListener('keydown', (ev) => {
@@ -769,7 +912,7 @@ function bindUI() {
 }
 
 async function doExport() {
-  const cfg = readConfigForm();
+  const cfg = fullConfig();
   const payload = { config: cfg, rounds: payloadRounds(), filename: reportFilename(cfg) };
   busy(true, '正在排版 Word 文档…');
   try {

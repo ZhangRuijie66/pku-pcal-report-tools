@@ -389,7 +389,13 @@ function renderState(s) {
   $('dataFile').textContent = s.data_file || '';
   DATA_DIR = s.data_dir || DATA_DIR || '';
   paintDataDir();
-  setStatus('数据文件：' + (s.data_file || '—'));
+  // 默认状态是空数据（不再自动载入示例）：状态栏提示待输入，
+  // 否则用户面对一片空白会以为程序没加载出来。
+  const d = s.data || {};
+  const empty = !(d.bubble && d.bubble.length) && !(d.plate && d.plate.length);
+  setStatus(empty
+    ? '就绪：尚未载入数据 — 点「载入示例数据」，或在数据表里填写/回读数据'
+    : '数据文件：' + (s.data_file || '—'));
   renderResults(s);
   renderWarnings(s);
   drawChart();

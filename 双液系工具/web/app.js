@@ -214,9 +214,12 @@ function renderResults(s) {
     '<td>' + (p.resid_all == null ? '—' : num(p.resid_all, 2)) + '</td>' +
     '<td>' + (p.in_fit ? '是' : '否') + '</td></tr>'
   )).join('');
-  $('curveTableResult').innerHTML =
-    '<thead><tr><th>i</th><th>样品</th><th>x</th><th>n</th><th>r（全部点拟合）</th><th>参与拟合</th></tr></thead><tbody>' +
-    rows + '</tbody>';
+  const curveRows = rows
+    ? ('<thead><tr><th>i</th><th>样品</th><th>x</th><th>n</th><th>r（全部点拟合）</th><th>参与拟合</th></tr></thead><tbody>' +
+       rows + '</tbody>')
+    : ('<thead><tr><th>i</th><th>样品</th><th>x</th><th>n</th><th>r（全部点拟合）</th><th>参与拟合</th></tr></thead>' +
+       '<tbody><tr><td class="hint" colspan="6">还没有数据（待输入）</td></tr></tbody>');
+  $('curveTableResult').innerHTML = curveRows;
   let note = '';
   if (fit.A != null) {
     note += '采用曲线：n = (' + num(fit.A, 5) + '±' + num(fit.se_A, 5) + ')x² + (' +

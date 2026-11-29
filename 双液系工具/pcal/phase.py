@@ -84,6 +84,24 @@ def sample_data():
     }
 
 
+# ---------------------------------------------------------------- 空数据
+def empty_data():
+    """无已保存数据文件时的当前数据形状：键与 normalize 输出一致、读数为空。
+
+    打开网页**不再默认载入示例数据**（旧行为：把 2025 年参照数据悄悄填进
+    表格，用户误以为是自己的数据）。要演示/自检请走「载入示例数据」
+    （/api/sample → sample_data()）。
+    """
+    return {
+        'note': '',
+        'n_cyclohexane': None,
+        'n_ethanol': None,
+        'curve_exclude': [],
+        'curve': [],
+        'boiling': [],
+    }
+
+
 # ---------------------------------------------------------------- 小工具
 def _avg(vals):
     vals = [v for v in vals if v is not None and np.isfinite(v)]
@@ -128,6 +146,10 @@ def quadratic_inverse(fit, nv):
          端点侧的根才是数据支持的那一支；
       4. 最后把结果夹回 [0,1]。
     """
+    # 工作曲线还没拟合出来（空数据/数据不足）：反推无从谈起，返回 nan，
+    # 由 analyze() 统一给「待输入」警告，而不是在这里崩掉。
+    if not fit:
+        return np.nan
     A, B, C = fit['A'], fit['B'], fit['C']
     disc = B * B - 4.0 * A * (C - nv)
     if A == 0 or disc < 0:
@@ -173,21 +195,42 @@ def _studentized(xs, ns, order=2):
 def fit_curve(data, cfg):
     """工作曲线：合并纯组分两点 + 滴瓶，二次拟合（可选剔除点）。"""
     mode = cfg.get('composition_mode') or 'ratio'
-    x_b = composition_variable([b['m1'] for b in data['curve']],
-                               [b['m2'] for b in data['curve']], mode)
+    bottles = data.get('curve') or []
+    x_b = composition_variable([b.get('m1') for b in bottles],
+                               [b.get('m2') for b in bottles], mode)
     pts = [{'index': 0, 'kind': 'pure_cyc', 'label': '纯环己烷',
-            'x': 0.0, 'n': data['n_cyclohexane'], 'm1': None, 'm2': None}]
-    for i, b in enumerate(data['curve']):
+            'x': 0.0, 'n': data.get('n_cyclohexane'), 'm1': None, 'm2': None}]
+    for i, b in enumerate(bottles):
         pts.append({'index': i + 1, 'kind': 'bottle', 'label': '%d 号瓶' % (i + 1),
-                    'x': float(x_b[i]), 'n': b['n'], 'm1': b['m1'], 'm2': b['m2']})
-    pts.append({'index': len(data['curve']) + 1, 'kind': 'pure_eth', 'label': '纯乙醇',
-                'x': 1.0, 'n': data['n_ethanol'], 'm1': None, 'm2': None})
+                    'x': float(x_b[i]), 'n': b.get('n'),
+                    'm1': b.get('m1'), 'm2': b.get('m2')})
+    pts.append({'index': len(bottles) + 1, 'kind': 'pure_eth', 'label': '纯乙醇',
+                'x': 1.0, 'n': data.get('n_ethanol'), 'm1': None, 'm2': None})
     exclude = [int(i) for i in (data.get('curve_exclude') or [])]
     exclude_set = {i for i in exclude if 0 <= i < len(pts)}
 
-    xs = np.array([p['x'] for p in pts])
-    ns = np.array([p['n'] for p in pts])
-    keep = np.array([i for i in range(len(pts)) if i not in exclude_set])
+    def _usable(p):
+        return (p['n'] is not None and np.isfinite(p['n'])
+                and p['x'] is not None and np.isfinite(p['x']))
+
+    valid = [i for i, p in enumerate(pts) if _usable(p)]
+    if len(valid) < 4:
+        # 数据不足（空数据、缺纯组分锚点或滴瓶过少）：拟合返回 None，
+        # 由 analyze() 给「待输入」警告；下游反推/恒沸点自然退化为
+        # nan／「有效数据点不足」，不崩。
+        for p in pts:
+            p['resid_all'] = None
+            p['resid'] = None
+            p['in_fit'] = False
+        return {'mode': mode, 'x_label': X_LABEL[mode], 'points': pts,
+                'fit': None, 'fit_all': None, 'outliers': [], 'removed': [],
+                'exclude': sorted(exclude_set)}
+
+    pos = {i: k for k, i in enumerate(valid)}   # pts 序号 → 拟合数组下标
+    xs = np.array([pts[i]['x'] for i in valid])
+    ns = np.array([pts[i]['n'] for i in valid])
+    keep = np.array([i for i in valid if i not in exclude_set])
+    keep_pos = np.array([pos[i] for i in keep])
 
     def _fit(idx):
         c, cov = np.polyfit(xs[idx], ns[idx], 2, cov=True)
@@ -200,19 +243,27 @@ def fit_curve(data, cfg):
                 'r2': 1.0 - ss_res / ss_tot if ss_tot > 0 else float('nan'),
                 'n': int(idx.size)}
 
-    fit_all = _fit(np.array(range(len(pts))))
-    fit = _fit(keep) if len(keep) >= 4 else fit_all
+    fit_all = _fit(np.array(range(len(valid))))
+    fit = _fit(keep_pos) if len(keep_pos) >= 4 else fit_all
 
     resid_all, _ = _studentized(xs, ns)
-    resid_keep, _ = _studentized(xs[keep], ns[keep])
+    resid_keep, _ = _studentized(xs[keep_pos], ns[keep_pos])
+    keep_pos_list = keep_pos.tolist()
     for j, p in enumerate(pts):
-        p['resid_all'] = float(resid_all[j])
-        p['in_fit'] = j in set(keep.tolist())
-        p['resid'] = (float(resid_keep[keep.tolist().index(j)])
-                      if j in set(keep.tolist()) else None)
+        if j not in pos:
+            p['resid_all'] = None
+            p['in_fit'] = False
+            p['resid'] = None
+            continue
+        p['resid_all'] = float(resid_all[pos[j]])
+        p['in_fit'] = pos[j] in set(keep_pos_list)
+        p['resid'] = (float(resid_keep[keep_pos_list.index(pos[j])])
+                      if p['in_fit'] else None)
 
     outliers = [{'index': p['index'], 'label': p['label'], 'r': p['resid_all']}
-                for p in pts if np.isfinite(p['resid_all']) and abs(p['resid_all']) > 2.0]
+                for p in pts
+                if p['resid_all'] is not None
+                and np.isfinite(p['resid_all']) and abs(p['resid_all']) > 2.0]
     removed = [{'index': p['index'], 'label': p['label'], 'x': p['x'], 'n': p['n'],
                 'resid': p['resid_all']} for p in pts if not p['in_fit']]
 
@@ -225,7 +276,7 @@ def fit_curve(data, cfg):
 def analyze_boiling(data, cfg, fit):
     """反推每个沸点测量的气、液相组成（平行读数分别反推后取平均）。"""
     rows = []
-    for i, b in enumerate(data['boiling']):
+    for i, b in enumerate(data.get('boiling') or []):
         ng = _avg(b.get('n_g'))
         nl = _avg(b.get('n_l'))
         wg_vals = [quadratic_inverse(fit, v) for v in b.get('n_g') or [] if v]
@@ -534,6 +585,8 @@ def sigma_composition(fit, x, sigma_n=0.0005):
       ∂x/∂A = −x²/(2Ax+B)   ∂x/∂B = −x/(2Ax+B)
       ∂x/∂C = −1/(2Ax+B)    ∂x/∂n = 1/(2Ax+B)
     """
+    if not fit:          # 工作曲线未拟合：不确定度无从传播
+        return float('nan'), {}
     A, B = fit['A'], fit['B']
     seA, seB, seC = fit['se_A'], fit['se_B'], fit['se_C']
     den = 2.0 * A * x + B
@@ -560,13 +613,24 @@ def analyze(data, cfg):
         warnings.append('沸点测定少于 4 组，相图与恒沸点不可靠')
 
     curve = fit_curve(data, cfg)
-    if curve['fit']['A'] <= 0:
+    if curve['fit'] is None:
+        warnings.append('工作曲线有效数据点不足（少于 4 个），暂无法拟合：'
+                        '请在「纯组分折射率」与「标准工作曲线」里录入数据，'
+                        '或点「载入示例数据」演示')
+    elif curve['fit']['A'] <= 0:
         warnings.append('工作曲线二次项系数 A ≤ 0，反推公式可能失真，请检查数据')
     rows = analyze_boiling(data, cfg, curve['fit'])
     bad = [r for r in rows if not np.isfinite(r['wg']) or not np.isfinite(r['wl'])]
     if bad:
-        warnings.append('%d 组沸点数据的折射率超出工作曲线范围（%.4f~%.4f），'
-                        '无法反推组成' % (len(bad), data['n_ethanol'], data['n_cyclohexane']))
+        n_eth = data.get('n_ethanol')
+        n_cyc = data.get('n_cyclohexane')
+        if curve['fit'] is None or n_eth is None or n_cyc is None:
+            warnings.append('%d 组沸点数据的折射率无法反推组成：工作曲线尚未'
+                            '拟合（数据不足），请先补全纯组分折射率与工作曲线数据'
+                            % len(bad))
+        else:
+            warnings.append('%d 组沸点数据的折射率超出工作曲线范围（%.4f~%.4f），'
+                            '无法反推组成' % (len(bad), float(n_eth), float(n_cyc)))
 
     # ---- 物理硬校验：气相组成不得小于液相组成 ----
     # 除纯组分端点（wg = wl 平凡成立）外，气相同样富乙醇，且有「气相更接近

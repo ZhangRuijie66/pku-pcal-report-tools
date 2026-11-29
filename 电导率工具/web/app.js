@@ -220,10 +220,27 @@ async function loadFileList(dir) {
   try {
     if (!PICKER) {
       PICKER = PcalFiles.mount(box, {
-        placeholder: '搜索文件名，如 电导率 / json',
-        exts: ['.json'],
-        onPick: (rel) => {
+        placeholder: '搜索文件名，如 电导率 / json / 数据表',
+        exts: ['.json', '.xlsx', '.csv'],
+        onPick: async (rel) => {
           const name = rel.split('/').pop();
+          const low = String(rel).toLowerCase();
+          if (/\.(xlsx|xlsm|xls|csv|txt|tsv)$/.test(low)) {
+            // 本工具导出的数据表 → 字节取回后整表回读（/api/fileb64 限
+            // 数据目录内 + 白名单后缀，不提供任意路径读取）
+            busy(true, '回读数据表…');
+            setStatus('回读数据表…');
+            try {
+              const dir = PICKER_DIR || $('dataDir').value.trim();
+              const r = await api('/api/fileb64?dir=' + encodeURIComponent(dir)
+                + '&rel=' + encodeURIComponent(rel));
+              await importTableBytes(r.name || name, r.b64);
+            } catch (e) {
+              setStatus('回读失败：' + e.message, 'err');
+              toast('回读失败：' + e.message, 6000);
+            } finally { busy(false); }
+            return;
+          }
           if (name === '电导率数据.json') {
             toast('就是当前在用的数据文件：' + rel, 4000);
           } else {
@@ -278,6 +295,19 @@ async function boot() {
       a.style.display = '';
     }
     setStatus('就绪');
+    // 草稿自动保存（_core/web_draft.js → /static/draft.js）：
+    // 只存「未导出的编辑」，不替代 settings.json 的「存为默认」。
+    if (window.PcalDraft) {
+      await PcalDraft.init({
+        key: 'pcal-draft-conduct-v1',
+        read: () => ({config: readConfig(), data: readData()}),
+        apply: async (d) => {
+          fillForms({config: d.config || {}, data: d.data || {}});
+          renderSolTables(d.data || {});
+          await recalc();
+        },
+      });
+    }
   } catch (e) {
     setStatus('初始化失败：' + e.message, 'err');
     toast('初始化失败：' + e.message, 5000);
@@ -297,6 +327,7 @@ async function recalc(cfgOnly) {
     renderState(s);
     setStatus('已重新计算');
     toast('计算完成');
+    if (window.PcalDraft) PcalDraft.save();
   } catch (e) {
     setStatus('计算失败：' + e.message, 'err');
     toast('计算失败：' + e.message, 5000);
@@ -328,6 +359,83 @@ async function saveData() {
   finally { busy(false); }
 }
 
+/* ---------------------------------------------------------------- 数据表导出 / 回读
+ * exportTable：把当前界面读数 + 实验条件写成 xlsx / csv（服务端只读，不回写
+ *   电导率数据.json；共享数据的组内统计不进表）。
+ * importTable：把本工具导出的数据表整表读回来（与「共享数据表」是两条通道：
+ *   那份是全组的外部数据，只做统计、绝不流进自己的读数）。
+ * 读回后表单即新读数；本页的计算一贯以数据文件为准，
+ * 要点「保存测量数据并重算」才会落盘并刷新结果（与手改读数同一个流程）。
+ */
+async function exportTable(fmt) {
+  busy(true, '导出数据表…');
+  setStatus('导出中…');
+  try {
+    const r = await api('/api/export_data?fmt=' + encodeURIComponent(fmt), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: readConfig(), data: readData(), fmt }),
+    });
+    busy(false);
+    setStatus('已导出数据表');
+    toast('已导出：' + r.path + (r.note ? '（' + r.note + '）' : ''), 7000);
+  } catch (e) {
+    busy(false);
+    setStatus('导出失败：' + e.message, 'err');
+    toast('导出失败：' + e.message, 5000);
+  }
+}
+
+async function importTableBytes(name, b64) {
+  const r = await api('/api/import_table', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      b64: b64, name: name,
+      config: readConfig(), data: readData(),
+    }),
+  });
+  // 顺序要紧：先回填表单再渲染，读回的是「表里的值」，服务端没有落盘
+  fillForms({config: r.config || readConfig(), data: r.data});
+  renderSolTables(r.data || {});
+  const info = r.info || {};
+  const counts = info.counts || {};
+  const bits = Object.keys(counts).map((k) => k + ' ' + counts[k] + ' 瓶');
+  const hint = $('tableHint');
+  const warns = r.warnings || [];
+  setStatus('已回读数据表');
+  toast('已回读 ' + name + '：' + (bits.join('、') || '无数据'), 5000);
+  if (warns.length) {
+    hint.textContent = warns.join('；');
+    hint.style.color = 'var(--err)';
+  } else {
+    hint.textContent = '数据表已完整回读（读数、实验条件、组合式全部恢复到表单）。'
+      + '点「保存测量数据并重算」即可落盘并刷新结果。';
+    hint.style.color = '';
+  }
+  if (window.PcalDraft) PcalDraft.save();
+  return r;
+}
+
+async function importTable(file) {
+  const f = file || ($('tableInput').files && $('tableInput').files[0]);
+  if (!f) { toast('先选择一个数据表（.xlsx / .csv）'); return; }
+  busy(true, '回读数据表…');
+  setStatus('回读数据表…');
+  try {
+    await importTableBytes(f.name, await fileToB64(f));
+  } catch (e) {
+    setStatus('回读失败：' + e.message, 'err');
+    toast('回读失败：' + e.message, 6000);
+    const hint = $('tableHint');
+    hint.textContent = '回读失败：' + e.message;
+    hint.style.color = 'var(--err)';
+  } finally {
+    busy(false);
+    if ($('tableInput')) $('tableInput').value = '';   // 允许重复选同一个文件
+  }
+}
+
 async function saveDefault() {
   busy(true, '保存中…');
   try {
@@ -353,6 +461,7 @@ async function doExport() {
     busy(false);
     setStatus('已生成报告');
     $('overlay').classList.remove('show');
+    if (window.PcalDraft) PcalDraft.clear();   // 已落进正式报告，草稿使命完成
     toast('已生成：' + r.path, 7000);
     alert('报告已生成：\n' + r.path + (r.note ? '\n\n' + r.note : '') +
       ((r.logs || []).length ? '\n\n' + r.logs.slice(-3).join('；') : ''));
@@ -629,6 +738,21 @@ function bindUI() {
   $('btnSaveDefault').onclick = saveDefault;
   $('btnBrowse').onclick = pickDir;
   $('chartKind').onchange = drawChart;
+  if ($('btnXlsx')) $('btnXlsx').onclick = () => exportTable('xlsx');
+  if ($('btnCsv')) $('btnCsv').onclick = () => exportTable('csv');
+  if ($('btnImportTable')) $('btnImportTable').onclick = () => {
+    if (!($('tableInput').files && $('tableInput').files[0])) {
+      $('tableInput').click();          // 还没挑文件 → 先弹选择框
+    } else {
+      importTable();
+    }
+  };
+  if ($('tableInput')) {
+    $('tableInput').onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) importTable(f);            // 选了文件就直接读，不再多点一次
+    };
+  }
   if ($('btnSharedPick')) $('btnSharedPick').onclick = pickShared;
   if ($('btnSharedUseMe')) $('btnSharedUseMe').onclick = useSharedMe;
   if ($('btnSharedReload')) {

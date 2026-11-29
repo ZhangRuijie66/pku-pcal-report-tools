@@ -183,6 +183,22 @@ code{background:#f2f4f7;padding:1px 5px;border-radius:4px;font-size:12px}
       <button class="btn" id="btnAddRound" style="width:100%">+ 添加一轮数据</button>
       <p class="hint">把其中一轮标为「标准物质」用于标定量热计常数，其余轮次按样品计算燃烧热。</p>
     </div>
+
+    <div class="card">
+      <h2>数据表（导出 / 回读）</h2>
+      <div class="row">
+        <button class="btn" id="btnXlsx" style="flex:1">导出数据表 .xlsx</button>
+        <button class="btn" id="btnCsv" style="flex:1">导出 .csv</button>
+      </div>
+      <div class="row">
+        <button class="btn" id="btnImportTable" style="flex:1">回读数据表 .xlsx / .csv</button>
+        <input type="file" id="tableInput" accept=".xlsx,.xlsm,.xls,.csv" style="display:none">
+      </div>
+      <p class="hint" id="tableHint">
+        导出的数据表带每轮完整的温度-时间读数、称量参数与实验条件；
+        回读后与导出前的计算逐位一致（「结果」表里的 ΔT、W 等派生量由内核重算，
+        不直接采用）。也可以在上面的文件浏览里直接点 .xlsx 数据表回读。</p>
+    </div>
   </div>
 
   <!-- ======================= 右侧结果 ======================= -->
@@ -215,6 +231,18 @@ code{background:#f2f4f7;padding:1px 5px;border-radius:4px;font-size:12px}
     </div>
 
     <div class="card">
+      <h2>图表预览（PNG）
+        <select id="previewKind" style="flex:0 1 260px;margin-left:8px;font-weight:400">
+          <option value="reynolds">当前轮 · 雷诺校正图</option>
+          <option value="overview">全部轮次 · ΔT–t 温度-时间图</option>
+        </select>
+      </h2>
+      <div class="chartbox"><img id="previewImg" alt="图表预览"
+        style="display:block;max-width:100%;margin:0 auto"></div>
+      <p class="hint" id="previewHint">点「重新计算」后自动刷新；右键图片可另存。</p>
+    </div>
+
+    <div class="card">
       <h2>计算结果</h2>
       <div id="results" class="msg">点击「重新计算」</div>
     </div>
@@ -230,6 +258,7 @@ code{background:#f2f4f7;padding:1px 5px;border-radius:4px;font-size:12px}
 <div class="toast" id="toast"></div>
 
 <script src="/static/files.js"></script>
+<script src="/static/draft.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

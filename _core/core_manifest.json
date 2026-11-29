@@ -37,7 +37,10 @@
     "双液系工具",
     "偶极矩工具",
     "表面吸附工具",
-    "磁化率工具"
+    "磁化率工具",
+    "燃烧热工具",
+    "溶解热工具",
+    "电导率工具"
   ],
   "init_import": "from .version import APP_VERSION as __version__",
   "note": "canonical 源在 _core/；各工具 pcal/ 是 vendored 副本；pcal/__init__.py 的 __version__ 引用 pcal/version.py。"

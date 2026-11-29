@@ -86,6 +86,15 @@ DEPS = {
     '蒸气压工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
     # 表面吸附工具的 pcal/exportdata.py 真的 import openpyxl（导出数据表 xlsx）
     '表面吸附工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
+    # 燃烧热工具的 pcal/exportdata.py / importdata.py 真的 import openpyxl
+    # （导出数据表 xlsx / 整表回读），同表面吸附口径
+    '燃烧热工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
+    # 磁化率工具的 pcal/exportdata.py / importdata.py 真的 import openpyxl
+    # （导出数据表 xlsx / 整表回读），同上口径
+    '磁化率工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
+    # 溶解热工具的 pcal/exportdata.py / importdata.py 真的 import openpyxl
+    # （导出数据表 xlsx / 整表回读），同上口径
+    '溶解热工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
     '偶极矩工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
     # 电导率工具的 pcal/shared.py 真的 import openpyxl（解析周三组共享数据表）
     '电导率工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
