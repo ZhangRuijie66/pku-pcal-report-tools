@@ -12,6 +12,27 @@ import numpy as np
 DPI = 600          # 导出到报告时使用的分辨率
 DPI_PREVIEW = 150  # 界面预览 / 自检时使用的分辨率
 FIGSIZE = (10, 6)
+# 报告固定插入 13.5 cm：10/(13.5/2.54)。预览与报告共用同一张图，
+# 因此预览也使用这组换算后的字号，避免两条显示路径风格分叉。
+REPORT_WIDTH_CM = 13.5
+STYLE_SCALE = FIGSIZE[0] / (REPORT_WIDTH_CM / 2.54)
+TICK_SIZE = 14 * STYLE_SCALE
+LABEL_SIZE = 15 * STYLE_SCALE
+LEGEND_SIZE = 13 * STYLE_SCALE
+ANNOTATION_SIZE = 13 * STYLE_SCALE
+CURVE_WIDTH = 1.5 * STYLE_SCALE
+PALETTE = ['#2f5597', '#d62728', '#2ca02c', '#9467bd', '#ff7f0e']
+
+
+def style_axes(ax):
+    """报告图的最终版面字号；保留四边边框，只隐藏上/右刻度。"""
+    for spine in ax.spines.values():
+        spine.set_linewidth(1.0)
+    ax.tick_params(direction='in', length=3.5 * STYLE_SCALE,
+                   width=0.9 * STYLE_SCALE, labelsize=TICK_SIZE,
+                   top=False, right=False)
+    ax.xaxis.label.set_size(LABEL_SIZE)
+    ax.yaxis.label.set_size(LABEL_SIZE)
 
 plt.rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'Source Han Sans CN', 'DejaVu Sans']
 plt.rcParams['axes.unicode_minus'] = False
@@ -33,8 +54,10 @@ def make_figure(data, fit1, fit2, reyn, show_legend=True):
     x0 = reyn['x0']
 
     fig, ax = plt.subplots(figsize=FIGSIZE, dpi=120)
-    ax.scatter(t, y, s=5, color='dimgray', label=r'$\Delta T$ - $t$ data', zorder=3)
-    ax.plot(x_smooth, smooth_y, linewidth=1, color='#1F77B4', label=r'$\Delta T$ - $t$ curve', zorder=4)
+    ax.scatter(t, y, s=5 * STYLE_SCALE ** 2, color='dimgray',
+               label=r'$\Delta T$ - $t$ data', zorder=3)
+    ax.plot(x_smooth, smooth_y, linewidth=CURVE_WIDTH, color='#1F77B4',
+            label=r'$\Delta T$ - $t$ curve', zorder=4)
     ax.plot(x_smooth, reyn['k1'] * x_smooth + reyn['b1'], ls='--', linewidth=1,
             color='darkorange', label='linear fit 1', zorder=5)
     ax.plot(x_smooth, reyn['k2'] * x_smooth + reyn['b2'], ls='--', linewidth=1,
@@ -44,7 +67,7 @@ def make_figure(data, fit1, fit2, reyn, show_legend=True):
     for key, color, label in ((fit1, 'darkorange', 'linear fit 1 endpoints'),
                               (fit2, 'limegreen', 'linear fit 2 endpoints')):
         idx = [key['start'], key['end']]
-        ax.scatter(t[idx], y[idx], s=15, color=color, label=label, zorder=6)
+        ax.scatter(t[idx], y[idx], s=15 * STYLE_SCALE ** 2, color=color, label=label, zorder=6)
 
     # 等面积填充
     xs_l = np.arange(t[fit1['end']], x0, 0.1)
@@ -65,7 +88,9 @@ def make_figure(data, fit1, fit2, reyn, show_legend=True):
     ax.set_xlabel(r'$t$ (s)')
     ax.set_ylabel(r'$\Delta T$ (K)')
     if show_legend:
-        ax.legend()
+        ax.legend(frameon=False, fontsize=LEGEND_SIZE, loc='best',
+                  handlelength=1.8, labelspacing=0.45)
+    style_axes(ax)
     fig.tight_layout()
     return fig
 

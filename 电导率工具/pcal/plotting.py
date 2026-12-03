@@ -14,7 +14,8 @@
 ⚠ 两条硬约束（踩过，别重犯）：
 
 1. **字号由 plotstyle 统一**，且画布宽度 == 插入宽度，缩放比恒为 1，
-   这样 ``fontsize=9`` 就是印刷真字号。不要再单独传 ``fontsize=10/11``。
+   这样刻度 14 pt、轴标题 15 pt、图例/标注 13 pt 就是印刷真字号。
+   不要再单独传其它字号。
 2. **标签只用纯 Unicode**，不要把中文放进 ``$...$``：mathtext 走 STIX
    字体，没有中文字形，整串会渲染成方框。
 
@@ -41,7 +42,7 @@ C_HCL = '#d62728'
 C_HAC = '#1f77b4'
 C_NAAC = '#e8801a'
 C_FIT = 'red'
-C_DATA = 'black'
+C_DATA = '#1f77b4'
 
 #: 附录图里区分「本人 / 他人 / 组内统计量 / 离群 / 理论值」
 C_ME = '#d62728'
@@ -123,7 +124,8 @@ def make_kohlrausch_figure(an, key):
     if not fit:
         fig, ax = plt.subplots(figsize=(ps.FIG_W, ps.FIG_H))
         ax.text(0.5, 0.5, '无数据', ha='center', va='center',
-                transform=ax.transAxes)
+                transform=ax.transAxes, fontsize=ps.FS_ANNOT)
+        _style_axes(ax)
         return _layout(fig)
     x = np.array(fit['x'], float)
     y = np.array(fit['y'], float)
@@ -152,7 +154,8 @@ def make_kfit_figure(an):
     if not fit:
         fig, ax = plt.subplots(figsize=(ps.FIG_W, ps.FIG_H))
         ax.text(0.5, 0.5, '无数据', ha='center', va='center',
-                transform=ax.transAxes)
+                transform=ax.transAxes, fontsize=ps.FS_ANNOT)
+        _style_axes(ax)
         return _layout(fig)
     x = np.array(fit['x'], float)
     y = np.array(fit['y'], float)
@@ -208,9 +211,9 @@ def make_group_scatter_figure(shared, species=('NaCl', 'NaAc', 'HCl')):
         idxs = np.where(ok)[0]
         xs = rng.normal(0, 0.045, len(idxs))
         ax.axhspan(mean - sd, mean + sd, color=C_BAND, alpha=0.13, lw=0)
-        ax.axhline(mean, color=C_MEAN, lw=1.1, zorder=3)
-        ax.axhline(conduct.LAMBDA_THEO[sp], color=C_THEO, lw=1.0, ls='--',
-                   zorder=3)
+        ax.axhline(mean, color=C_MEAN, lw=ps.LW_DATA, zorder=3)
+        ax.axhline(conduct.LAMBDA_THEO[sp], color=C_THEO,
+                   lw=ps.LW_DATA, ls='--', zorder=3)
         gb = group['species'][sp]['grubbs']
         for x, k in zip(xs, idxs):
             if me is not None and k == me:
@@ -230,7 +233,7 @@ def make_group_scatter_figure(shared, species=('NaCl', 'NaAc', 'HCl')):
             ax.annotate('%s\nG=%.2f' % (names[oi], gb['g']),
                         xy=(xs[idxs.tolist().index(oi)], v[oi]),
                         xytext=(0, 9), textcoords='offset points',
-                        ha='center', va='bottom', fontsize=ps.FS_ANNOT - 0.5,
+                        ha='center', va='bottom', fontsize=ps.FS_ANNOT,
                         color=C_GRUB, linespacing=1.15,
                         arrowprops=dict(arrowstyle='-', lw=0.6, color=C_GRUB))
         ax.set_xticks([])
@@ -238,7 +241,7 @@ def make_group_scatter_figure(shared, species=('NaCl', 'NaAc', 'HCl')):
         # 物种名 + RSD 用 set_title 之外的写法：panel 很窄，标题要小
         ax.set_title('%s\nRSD %.2f%%' % (conduct.SPECIES_LABEL[sp],
                                          sd / abs(mean) * 100),
-                     fontsize=ps.FS_TICK, pad=4)
+                     fontsize=ps.FS_LEGEND, pad=4)
         _style_axes(ax)
     axes[0].set_ylabel(YLAB_LAM)
     fig.tight_layout()
@@ -274,14 +277,14 @@ def make_group_kappa_figure(shared, species=('NaCl', 'NaAc', 'HCl')):
         for k in range(len(tabs)):
             if me is not None and k == me:
                 continue
-            ax.plot(c[order], rel[k][order], color=C_OTHER, lw=0.8,
+            ax.plot(c[order], rel[k][order], color=C_OTHER, lw=ps.LW_DATA,
                     alpha=0.6, zorder=3)
         if me is not None:
-            ax.plot(c[order], rel[me][order], color=C_ME, lw=1.8,
+            ax.plot(c[order], rel[me][order], color=C_ME, lw=ps.LW_DATA,
                     marker='o', ms=msz(0.7), zorder=6)
-        ax.axhline(0, color=C_MEAN, lw=1.0, zorder=4)
+        ax.axhline(0, color=C_MEAN, lw=ps.LW_DATA, zorder=4)
         ax.set_xscale('log')
-        ax.set_title(conduct.SPECIES_LABEL[sp], fontsize=ps.FS_TICK, pad=4)
+        ax.set_title(conduct.SPECIES_LABEL[sp], fontsize=ps.FS_LEGEND, pad=4)
         ax.set_xlabel('c / mol·m⁻³')
         _style_axes(ax)
     # 三个 panel 并排 + 长纵轴标签时，tight_layout 会把标签挤到画布外
@@ -311,7 +314,7 @@ def make_kpair_figure(shared):
         isme = (me is not None and k == me)
         ax.plot([0, 1], [a[k], b[k]],
                 color=C_ME if isme else C_OTHER,
-                lw=1.9 if isme else 0.8,
+                lw=ps.LW_DATA,
                 alpha=1.0 if isme else 0.55,
                 zorder=6 if isme else 3)
         for xx, yy in ((0, a[k]), (1, b[k])):
@@ -319,7 +322,8 @@ def make_kpair_figure(shared):
                     mfc=C_ME if isme else 'none',
                     mec=C_ME if isme else C_OTHER, mew=1.3,
                     zorder=7 if isme else 4)
-    ax.axhline(conduct.KA_HAC / 1e-5, color=C_THEO, lw=1.1, ls='--', zorder=2)
+    ax.axhline(conduct.KA_HAC / 1e-5, color=C_THEO, lw=ps.LW_DATA,
+               ls='--', zorder=2)
     # 文献值标注：放右侧端点外 + 略抬高 + 白底，避免与虚线/配对线叠字
     ax.text(1.06, conduct.KA_HAC / 1e-5, '文献 %.3f' % (conduct.KA_HAC / 1e-5),
             va='center', ha='left', fontsize=ps.FS_ANNOT, color=C_THEO,

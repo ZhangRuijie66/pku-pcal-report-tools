@@ -434,7 +434,7 @@ def _unique_path(path, max_tries=50):
 def _placeholder_png():
     fig, ax = plotting.plt.subplots(figsize=(5, 3), dpi=100)
     ax.text(0.5, 0.5, '暂无可绘制的数据', ha='center', va='center',
-            fontsize=14, color='#98a2b3')
+            fontsize=13 * plotting.REPORT_SCALE, color='#98a2b3')
     ax.axis('off')
     buf = io.BytesIO()
     fig.savefig(buf, format='png', bbox_inches='tight')

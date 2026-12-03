@@ -475,7 +475,7 @@ def _preview(kind, cfg, query):
 
     def png(fig):
         buf = io.BytesIO()
-        fig.savefig(buf, format='png', dpi=110, bbox_inches='tight')
+        fig.savefig(buf, format='png', dpi=110)
         plt.close(fig)
         return buf.getvalue()
 

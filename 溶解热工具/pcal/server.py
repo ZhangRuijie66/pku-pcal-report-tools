@@ -441,8 +441,9 @@ PREVIEW_KINDS = ('curve', 'params', 'fit')
 def _placeholder(text='尚无计算结果'):
     """没有数据时也回一张 PNG：``<img>`` 拿到 JSON 会变成破图，看不出原因。"""
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-    ax.text(0.5, 0.5, str(text)[:80], ha='center', va='center')
+    fig, ax = plt.subplots(figsize=plotting.FIGSIZE, dpi=120)
+    ax.text(0.5, 0.5, str(text)[:80], ha='center', va='center',
+            fontsize=plotting.LEGEND_SIZE)
     ax.axis('off')
     return plotting.figure_png(fig)
 

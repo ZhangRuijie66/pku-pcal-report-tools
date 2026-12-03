@@ -27,14 +27,19 @@ C_MU = '#d62728'
 C_N = '#2ca02c'
 C_ZERO = '#6b7280'
 
+# report.py 的三张散点图均以 13 cm 宽度插入。
+REPORT_SCALE = 7.0 / (13.0 / 2.54)
+MARKER_SIZE = 42 * REPORT_SCALE ** 2
+
 
 def _style_axes(ax):
     for spine in ax.spines.values():
-        spine.set_linewidth(1.0)
-    ax.tick_params(direction='in', length=3.5, width=0.9, labelsize=10,
-                   top=True, right=True)
-    ax.xaxis.label.set_size(11)
-    ax.yaxis.label.set_size(11)
+        spine.set_linewidth(1.0 * REPORT_SCALE)
+    ax.tick_params(direction='in', length=3.5 * REPORT_SCALE,
+                   width=0.9 * REPORT_SCALE, labelsize=14 * REPORT_SCALE,
+                   top=False, right=False)
+    ax.xaxis.label.set_size(15 * REPORT_SCALE)
+    ax.yaxis.label.set_size(15 * REPORT_SCALE)
 
 
 def _dot_plot(names, values, xlabel, save_path, dpi=DPI, colors=None,
@@ -51,12 +56,12 @@ def _dot_plot(names, values, xlabel, save_path, dpi=DPI, colors=None,
     empty = [i for i, flag in enumerate(hollow) if flag]
     if solid:
         ax.scatter([values[i] for i in solid], [y[i] for i in solid],
-                   s=42, c=[colors[i] for i in solid], edgecolor='white',
-                   linewidth=0.8, zorder=3)
+                   s=MARKER_SIZE, c=[colors[i] for i in solid],
+                   edgecolor='white', linewidth=0.8 * REPORT_SCALE, zorder=3)
     if empty:
         ax.scatter([values[i] for i in empty], [y[i] for i in empty],
-                   s=42, facecolors='white', edgecolors=C_NEG,
-                   linewidth=0.9, zorder=3,
+                   s=MARKER_SIZE, facecolors='white', edgecolors=C_NEG,
+                   linewidth=0.9 * REPORT_SCALE, zorder=3,
                    label=zero_label or '记作 0')
     ax.set_yticks(y)
     ax.set_yticklabels(names)
@@ -65,7 +70,7 @@ def _dot_plot(names, values, xlabel, save_path, dpi=DPI, colors=None,
     ax.tick_params(axis='y', length=0)
     ax.set_xlabel(xlabel)
     if zero_line:
-        ax.axvline(0, color=C_ZERO, linewidth=0.8, zorder=1)
+        ax.axvline(0, color=C_ZERO, linewidth=0.8 * REPORT_SCALE, zorder=1)
 
     lo = min(0.0, min(values))
     hi = max(0.0, max(values))
@@ -78,11 +83,11 @@ def _dot_plot(names, values, xlabel, save_path, dpi=DPI, colors=None,
 
     for xi, yi, value, flag in zip(values, y, values, hollow):
         label = '0' if flag else fmt.format(value)
-        ax.annotate(label, (xi, yi), xytext=(6, 0),
-                    textcoords='offset points', va='center', fontsize=9,
-                    color='#333333')
+        ax.annotate(label, (xi, yi), xytext=(6 * REPORT_SCALE, 0),
+                    textcoords='offset points', va='center',
+                    fontsize=13 * REPORT_SCALE, color='#333333')
     if empty:
-        ax.legend(fontsize=9, loc='lower right', frameon=False)
+        ax.legend(fontsize=13 * REPORT_SCALE, loc='lower right', frameon=False)
 
     _style_axes(ax)
     fig.tight_layout()

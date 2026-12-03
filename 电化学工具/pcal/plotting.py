@@ -269,11 +269,13 @@ def make_orr_mor_figure(an):
     fig, ax = plt.subplots(figsize=(6.8, 4.4), dpi=DPI_PREVIEW,
                            layout='constrained')
     ys = []
+    has_mor = an.mor.get('E6') is not None
     if an.orr.get('E5') is not None:
         i = np.abs(an.orr['d5']) * 1e6
-        ax.plot(an.orr['E5'], i, color=C_ORR, linewidth=1.5, label='ORR')
+        ax.plot(an.orr['E5'], i, color=C_ORR if has_mor else C_SINGLE,
+                linewidth=1.5, label='ORR')
         ys.append(i)
-    if an.mor.get('E6') is not None:
+    if has_mor:
         i = np.abs(an.mor['d6']) * 1e6
         ax.plot(an.mor['E6'], i, color=C_MOR, linewidth=1.5, label='MOR')
         ys.append(i)

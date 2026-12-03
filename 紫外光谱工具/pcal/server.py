@@ -428,45 +428,35 @@ def _single_preview(path, cal='auto', smooth=1):
         cal_info = STATE['analysis'].cals.get(key)
     if cal_info:
         fig, axes = plt.subplots(1, 2, figsize=(10.6, 3.6), dpi=120)
-        ax = axes[0]
-        ax.plot(idx, y, color='0.72', linewidth=0.6, label='原始')
-        if int(smooth or 1) > 1:
-            ax.plot(idx, ys, color='black', linewidth=0.9, label='平滑 %d 点' % int(smooth))
-        ax.set_xlabel('pixel')
-        ax.set_ylabel('光强（difference）')
-        ax.set_xlim(0, float(np.max(idx)) if len(idx) else 1)
-        ax.legend(fontsize=8)
-        _style_dark(ax)
-        ax = axes[1]
-        lam = cal_info['a'] * idx + cal_info['b']
-        ax.plot(lam, y, color='0.72', linewidth=0.6, label='原始')
-        if int(smooth or 1) > 1:
-            ax.plot(lam, ys, color='black', linewidth=0.9, label='平滑 %d 点' % int(smooth))
-        ax.set_xlabel('波长 / nm')
-        ax.set_ylabel('光强（difference）')
-        ax.set_xlim(float(np.min(lam)), float(np.max(lam)))
-        ax.legend(fontsize=8)
-        _style_dark(ax)
+        for ax, x, xlabel in ((axes[0], idx, 'pixel'),
+                              (axes[1], cal_info['a'] * idx + cal_info['b'], '波长 / nm')):
+            ax.plot(x, y, color='0.72', linewidth=plotting.LW_DATA, label='原始')
+            if int(smooth or 1) > 1:
+                ax.plot(x, ys, color='#1f77b4', linewidth=plotting.LW_DATA,
+                        label='平滑 %d 点' % int(smooth))
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel('光强（difference）')
+            lo = 0.0 if ax is axes[0] else float(np.min(x))
+            ax.set_xlim(lo, float(np.max(x)))
+            _style_dark(ax)
         fig.tight_layout()
         return fig
     fig, ax = plt.subplots(figsize=(7.4, 3.6), dpi=120)
-    ax.plot(idx, y, color='0.72', linewidth=0.6, label='原始')
+    ax.plot(idx, y, color='0.72', linewidth=plotting.LW_DATA, label='原始')
     if int(smooth or 1) > 1:
-        ax.plot(idx, ys, color='black', linewidth=0.9, label='平滑 %d 点' % int(smooth))
+        ax.plot(idx, ys, color='#1f77b4', linewidth=plotting.LW_DATA,
+                label='平滑 %d 点' % int(smooth))
     ax.set_xlabel('pixel')
     ax.set_ylabel('光强（difference）')
     ax.set_xlim(0, float(np.max(idx)) if len(idx) else 1)
-    ax.legend(fontsize=8)
     _style_dark(ax)
     fig.tight_layout()
     return fig
 
 
 def _style_dark(ax):
-    for spine in ax.spines.values():
-        spine.set_linewidth(1.0)
-    ax.tick_params(direction='in', length=3.5, width=0.9, labelsize=10,
-                   top=True, right=True)
+    # 网页预览不再插入 Word：直接使用最终目标字号，并逐 ax 隐藏上右刻度。
+    plotting.style_axes(ax, width_cm=ax.figure.get_size_inches()[0] * 2.54)
 
 
 # ---------------------------------------------------------------- 数据文件映射

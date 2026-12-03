@@ -211,8 +211,8 @@ def _preview(kind, cfg, data):
     def placeholder(text):
         """未知图型时的兜底图（正常路径走不到这里，见前端 chartKind 的两个选项）。"""
         fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-        ax.text(0.5, 0.5, text, ha='center', va='center', fontsize=13,
-                color='#98a2b3')
+        ax.text(0.5, 0.5, text, ha='center', va='center',
+                fontsize=13 * plotting.REPORT_SCALE, color='#98a2b3')
         ax.axis('off')
         return png(fig)
 

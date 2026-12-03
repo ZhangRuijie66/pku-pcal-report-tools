@@ -358,8 +358,9 @@ def _preview(kind, cfg, data, query):
         return png(plotting.make_rate_law_figure(an['rate_law']))
     if kind == 'loglog' and an['loglog']:
         return png(plotting.make_loglog_figure(an['loglog']))
-    fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-    ax.text(0.5, 0.5, 'no data', ha='center', va='center')
+    fig, ax = plt.subplots(figsize=plotting.FIGURE_LAYOUT['calibration'][0], dpi=120)
+    ax.text(0.5, 0.5, 'no data', ha='center', va='center',
+            fontsize=13 * plotting.STYLE_SCALES['calibration'])
     ax.axis('off')
     return png(fig)
 

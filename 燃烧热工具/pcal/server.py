@@ -391,8 +391,9 @@ def _preview(kind, query):
     with LOCK:
         an = STATE.get('analysis')
     if an is None or not getattr(an, 'rounds', None):
-        fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-        ax.text(0.5, 0.5, 'no data（先点「重新计算」）', ha='center', va='center')
+        fig, ax = plt.subplots(figsize=plotting.FIGSIZE, dpi=120)
+        ax.text(0.5, 0.5, 'no data（先点「重新计算」）', ha='center', va='center',
+                fontsize=plotting.LEGEND_SIZE)
         ax.axis('off')
         return png(fig)
 
@@ -404,11 +405,15 @@ def _preview(kind, query):
 
     if kind == 'overview':
         fig, ax = plt.subplots(figsize=plotting.FIGSIZE, dpi=120)
-        for it in an.rounds:
-            ax.plot(it['data'].t, it['data'].y, linewidth=1, label=it['name'])
+        for j, it in enumerate(an.rounds):
+            ax.plot(it['data'].t, it['data'].y, linewidth=plotting.CURVE_WIDTH,
+                    color=plotting.PALETTE[j % len(plotting.PALETTE)],
+                    label=it['name'])
         ax.set_xlabel(r'$t$ (s)')
         ax.set_ylabel(r'$\Delta T$ (K)')
-        ax.legend()
+        ax.legend(frameon=False, fontsize=plotting.LEGEND_SIZE, loc='best',
+                  handlelength=1.8, labelspacing=0.45)
+        plotting.style_axes(ax)
         fig.tight_layout()
         return png(fig)
 

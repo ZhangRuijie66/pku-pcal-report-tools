@@ -17,21 +17,25 @@ plt.rcParams['mathtext.fontset'] = 'stix'
 C_DATA = '#696969'      # dimgray，课程软件的散点色
 C_FIT = '#ff8c00'       # darkorange，拟合直线
 
+# report.py 的两张拟合图均以 11.5 cm 宽度插入。
+REPORT_SCALE = 6.2 / (11.5 / 2.54)
+
 
 def _style_axes(ax):
     for spine in ax.spines.values():
-        spine.set_linewidth(1.0)
-    ax.tick_params(direction='in', length=3.5, width=0.9, labelsize=10,
-                   top=True, right=True)
-    ax.xaxis.label.set_size(11)
-    ax.yaxis.label.set_size(11)
+        spine.set_linewidth(1.0 * REPORT_SCALE)
+    ax.tick_params(direction='in', length=3.5 * REPORT_SCALE,
+                   width=0.9 * REPORT_SCALE, labelsize=14 * REPORT_SCALE,
+                   top=False, right=False)
+    ax.xaxis.label.set_size(15 * REPORT_SCALE)
+    ax.yaxis.label.set_size(15 * REPORT_SCALE)
 
 
 def _empty_figure(xlabel='', ylabel='', text='暂无数据（待输入）'):
     """一格有效读数都没有时的占位图（预览/导出都不该因此报错）。"""
     fig, ax = plt.subplots(figsize=(6.2, 4.2), dpi=120)
-    ax.text(0.5, 0.5, text, ha='center', va='center', fontsize=13,
-            color='#98a2b3')
+    ax.text(0.5, 0.5, text, ha='center', va='center',
+            fontsize=13 * REPORT_SCALE, color='#98a2b3')
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.axis('off')
@@ -55,7 +59,8 @@ def _fit_figure(xs, ys, fit, xlabel, ylabel, eq_text, name):
     xf, yf = x[both], y[both]
     if xf.size == 0:
         return _empty_figure(xlabel, ylabel)
-    ax.plot(xf, yf, 'o', color=C_DATA, markersize=5.5, zorder=3, label='实验点')
+    ax.plot(xf, yf, 'o', color=C_DATA, markersize=5.5 * REPORT_SCALE,
+            zorder=3, label='实验点')
     pad_x = max(0.004, (xf.max() - xf.min()) * 0.08)
     pad_y = max(0.01, (yf.max() - yf.min()) * 0.10)
     xx = np.linspace(xf.min() - pad_x, xf.max() + pad_x, 80)
@@ -63,7 +68,8 @@ def _fit_figure(xs, ys, fit, xlabel, ylabel, eq_text, name):
     line_ok = np.isfinite([fit['slope'], fit['intercept']]).all()
     if line_ok:
         yy = fit['slope'] * xx + fit['intercept']
-        ax.plot(xx, yy, color=C_FIT, linewidth=1.2, zorder=2, label='线性拟合')
+        ax.plot(xx, yy, color=C_FIT, linewidth=1.5 * REPORT_SCALE,
+                zorder=2, label='线性拟合')
         lo = min(lo, yy.min())
         hi = max(hi, yy.max())
     ax.set_ylim(lo - pad_y, hi + pad_y)
@@ -72,16 +78,18 @@ def _fit_figure(xs, ys, fit, xlabel, ylabel, eq_text, name):
     # 手动 set_xlim 反而把图裁窄了（报告里的图会变形）。
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
-    ax.legend(fontsize=9, loc='upper left')
+    ax.legend(fontsize=13 * REPORT_SCALE, loc='upper left')
     if line_ok:
-        ax.text(0.05, 0.16, eq_text, transform=ax.transAxes, fontsize=9.5,
-                va='bottom')
+        ax.text(0.05, 0.16, eq_text, transform=ax.transAxes,
+                fontsize=13 * REPORT_SCALE, va='bottom')
         if np.isfinite(fit['r2']):
             ax.text(0.05, 0.06, r'$R^{2}=%.4f$' % fit['r2'],
-                    transform=ax.transAxes, fontsize=9.5, va='bottom')
+                    transform=ax.transAxes, fontsize=13 * REPORT_SCALE,
+                    va='bottom')
     else:
         ax.text(0.05, 0.06, '有效点不足，无法拟合',
-                transform=ax.transAxes, fontsize=9.5, va='bottom')
+                transform=ax.transAxes, fontsize=13 * REPORT_SCALE,
+                va='bottom')
     _style_axes(ax)
     fig.tight_layout()
     return fig

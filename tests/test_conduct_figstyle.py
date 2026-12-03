@@ -7,10 +7,13 @@
 ## 为什么这些测试值得写
 
 matplotlib 的 ``fontsize=9`` 只是**画布上**的 9 pt。图片插进 Word 时按
-``width_cm`` 缩放，缩放比 = 插入宽度 ÷ 画布宽度。画布 6.2 in（15.75 cm）
+``width_cm`` 缩放，缩放比 = 插入宽度 ÷ 画布宽度。旧版画布 6.2 in（15.75 cm）
 却按 12.5 cm 插入时，缩放比 0.794，设 10 pt 实印 7.94 pt；另一张画布
 5.6 in（14.22 cm）按 11.5 cm 插入则实印 8.08 pt。同一份报告里图的字号
 差 1.8%——这就是用户说「需要统一」时看到的毛病。
+
+现在画布宽度与插入宽度均为 11.5 cm，缩放比为 1；目标印刷字号为
+刻度 14 / 轴标题 15 / 图例与标注 13 pt，曲线 1.5 pt。
 
 这类回归**肉眼很难发现**（差 1.8% 不并排看不出来），但用
 「画布宽 == 插入宽」这条等式一测就露，所以必须钉住。
@@ -105,6 +108,13 @@ class PlotStyleConsistencyTests(unittest.TestCase):
                          'ps.FS_TICK / FS_LABEL / FS_LEGEND / FS_ANNOT'
                          % (bad,))
 
+    def test_final_report_typography(self):
+        """本模块缩放比为 1，代码字号/线宽就是最终印刷值。"""
+        ps = _ps()
+        self.assertEqual((ps.FS_TICK, ps.FS_LABEL, ps.FS_LEGEND, ps.FS_ANNOT),
+                         (14, 15, 13, 13))
+        self.assertEqual((ps.LW_DATA, ps.LW_FIT), (1.5, 1.5))
+
     def test_no_mathtext_chinese(self):
         """中文不得放进 $...$：mathtext 走 STIX，没有中文字形，会渲染成方框。
 
@@ -138,6 +148,27 @@ class AppendixFigureTests(unittest.TestCase):
         plt.close(fig)
         buf.seek(0)
         return buf
+
+    def test_every_panel_hides_top_right_ticks(self):
+        """多面板也必须逐 ax 隐藏上/右刻度，边框保留。"""
+        import matplotlib.pyplot as plt
+        ps = _ps()
+        ax = ps.style_axes(plt.subplots()[1])
+        self.assertNotIn(ax.xaxis.get_ticks_position(), ('top', 'both'))
+        self.assertNotIn(ax.yaxis.get_ticks_position(), ('right', 'both'))
+        self.assertTrue(all(s.get_visible() for s in ax.spines.values()))
+        self.assertEqual(ax.xaxis.label.get_fontsize(), 15)
+        self.assertEqual(ax.yaxis.label.get_fontsize(), 15)
+        self.assertTrue(all(t.get_fontsize() == 14 for t in ax.get_xticklabels()))
+        plt.close(ax.figure)
+        p = _plotting()
+        fig = p.make_group_scatter_figure(self.shared)
+        self.assertEqual(len(fig.axes), 3)
+        for panel in fig.axes:
+            self.assertNotIn(panel.xaxis.get_ticks_position(), ('top', 'both'))
+            self.assertNotIn(panel.yaxis.get_ticks_position(), ('right', 'both'))
+            self.assertTrue(all(s.get_visible() for s in panel.spines.values()))
+        plt.close(fig)
 
     def test_scatter_figure(self):
         p = _plotting()
@@ -221,7 +252,7 @@ class AxisLabelClippingTests(unittest.TestCase):
     ## 为什么不能改成 bbox_inches='tight'
 
     那会改变输出图片的实际尺寸，画布宽就不再等于 Word 里的插入宽
-    （``FIG_W_CM = 11.5``），``fontsize=9`` 也就不再是印刷真字号，
+    （``FIG_W_CM = 11.5``），代码字号也就不再是印刷真字号，
     v1.4.1 立的那套规范整体失效。只能在**固定画布内部**重排边距。
     """
 

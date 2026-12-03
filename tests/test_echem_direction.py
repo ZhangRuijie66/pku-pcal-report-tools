@@ -720,6 +720,19 @@ class FigurePresentationTests(unittest.TestCase):
         finally:
             self.plotting.plt.close(fig)
 
+    def test_single_orr_curve_is_not_black(self):
+        from copy import deepcopy
+        an = deepcopy(self.an)
+        an.mor['E6'] = None
+        an.mor['d6'] = None
+        fig = self.plotting.make_orr_mor_figure(an)
+        try:
+            colors = [line.get_color() for line in fig.axes[0].lines
+                      if line.get_label() == 'ORR']
+        finally:
+            self.plotting.plt.close(fig)
+        self.assertEqual(colors, [self.plotting.C_SINGLE])
+
     def test_power_axis_has_no_fixed_empty_right_margin(self):
         fig = self.plotting.make_dmfc_power_figure(self.an)
         try:

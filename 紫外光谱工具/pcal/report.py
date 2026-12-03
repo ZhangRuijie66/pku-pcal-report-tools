@@ -492,7 +492,7 @@ def _sec_calibration(rb, analysis, pngs):
                     '右图为 pixel–波长的线性拟合结果。'
                     % (fig_no, _n_peak_word(cal.get('n'))))
             rb.figure(png, caption='图%d  %s的特征峰及线性拟合结果' % (fig_no, title),
-                      width_cm=15.0)
+                      width_cm=plotting.REPORT_WIDTHS['wide'])
             fig_no += 1
         rb.para(['直线的拟合结果为：'], keep_next=True)
         rb.equation(r'\\lambda=(%s\\pm%s)\\times \\mathrm{pixel}+(%s\\pm%s)'
@@ -545,7 +545,7 @@ def _sec_source(rb, analysis, png):
             '若同时打开两灯，这条谱线会叠加在吸收光谱上。为判断长波长分子应当用'
             '哪一种光源，以浓度为 5.0 μmol·L⁻¹ 的 A3 为例，分别在“卤钨灯”和'
             '“卤钨灯 + 氘灯”两种光源条件下测量吸收光谱，结果如图5所示。')
-    rb.figure(png, caption='图5  A3 分子在不同光源下的吸收光谱', width_cm=15.0)
+    rb.figure(png, caption='图5  A3 分子在不同光源下的吸收光谱', width_cm=plotting.REPORT_WIDTHS['wide'])
     rb.para([
         '由图可见，两种光源下吸收峰的位置基本一致，峰形也相近；但“卤钨灯 + 氘灯”'
         '条件下的谱图在 656 nm 附近出现了一个尖锐的峰，且该处附近吸光度被明显压低。'
@@ -577,7 +577,7 @@ def _sec_concentration(rb, analysis, fit, conc_items, conc_png, beer_png):
     rb.para('为了考察浓度对吸收光谱的影响，测量了浓度为 0.5、1.0、5.0、10、20 和 '
             '50 μmol·L⁻¹ 的 A3 乙醇溶液的吸收光谱，结果如图6所示。图6 用原始吸光度直接作图，'
             '既未平滑也未扣除基线，用于定性比较。')
-    rb.figure(conc_png, caption='图6  A3 分子不同浓度下的吸收光谱', width_cm=15.0)
+    rb.figure(conc_png, caption='图6  A3 分子不同浓度下的吸收光谱', width_cm=plotting.REPORT_WIDTHS['wide'])
     rb.para('由图可见，浓度很低（0.5、1.0 μmol·L⁻¹）时信号很弱、噪声较大，不适合'
             '定量测量；随着浓度增加，吸光度增大，但高浓度下谱线明显展宽，峰顶的噪声'
             '也急剧增大，20 与 50 μmol·L⁻¹ 的吸光度甚至趋于一个平台（约 0.5~0.6），'
@@ -608,7 +608,7 @@ def _sec_concentration(rb, analysis, fit, conc_items, conc_png, beer_png):
             '可以看到 20 与 50 μmol·L⁻¹ 两点明显低于延长线，即偏离朗伯–比尔定律。',
         ], keep_next=True)
         rb.figure(beer_png, caption='图7  A3 分子 A–c 关系（全部浓度点，仅线性区拟合）',
-                  width_cm=13.5)
+                  width_cm=plotting.REPORT_WIDTHS['beer'])
         rb.para('拟合结果为：', keep_next=True)
         rb.equation(r'A=(%s\pm%s)\times c+(%s\pm%s)'
                     % (k(fit['k'], 4), k(fit['sigma_k'], 4),
@@ -645,7 +645,7 @@ def _sec_molecules(rb, analysis, mol, a_png, b_png, voigt_png=None):
                  ' 曲线后，用 1~2 个 Voigt 组元加一条低阶基线拟合整个吸收带，'
                  '结果如图8所示。'])
         rb.figure(voigt_png, caption='图8  A3 吸收光谱的 Voigt 分峰结果（5.0 μmol·L⁻¹）',
-                  width_cm=13.0)
+                  width_cm=plotting.REPORT_WIDTHS['voigt'])
         a3_key = (getattr(analysis, 'picks_mol', {}) or {}).get('A3') or 'A3c5b'
         it3 = analysis.samples.get(a3_key)
         vf = it3.get('voigt') if it3 else None
@@ -677,8 +677,8 @@ def _sec_molecules(rb, analysis, mol, a_png, b_png, voigt_png=None):
         'B 组（多烯 B1、B2）见图10'
         '（图中实线为实测曲线，同色虚线为 Voigt 总拟合曲线）。',
     ])
-    rb.figure(a_png, caption='图9  A 组分子（A1、A2、A3、A4）的吸收光谱', width_cm=15.0)
-    rb.figure(b_png, caption='图10  B 组分子（B1、B2）的吸收光谱', width_cm=15.0)
+    rb.figure(a_png, caption='图9  A 组分子（A1、A2、A3、A4）的吸收光谱', width_cm=plotting.REPORT_WIDTHS['wide'])
+    rb.figure(b_png, caption='图10  B 组分子（B1、B2）的吸收光谱', width_cm=plotting.REPORT_WIDTHS['wide'])
     rb.para('需要说明的是，图10 中 B2 在 550 nm 附近还有一个宽峰。B2 只有 3 个共轭双键，'
             '3.5 节的 TD-DFT 计算给出其第一激发态在 286.2 nm（振子强度 1.331），'
             '550 nm 附近没有允许跃迁，故该峰不可能是 B2 的真实电子吸收。它来自光栅的'

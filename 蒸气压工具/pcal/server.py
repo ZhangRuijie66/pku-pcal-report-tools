@@ -337,7 +337,7 @@ def _preview(kind, cfg, data):
         # 默认不再载入示例，所以「没有可画的图」是正常状态，占位说明用人话。
         fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
         ax.text(0.5, 0.5, '暂无数据\n导入 / 载入示例 / 手工录入后出图',
-                ha='center', va='center', fontsize=11)
+                ha='center', va='center', fontsize=13 * plotting.FIT_SCALE)
         ax.axis('off')
         return png(fig)
     if kind.endswith('_curve'):
@@ -346,7 +346,7 @@ def _preview(kind, cfg, data):
         return png(plotting.make_fit_figure(m))
     fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
     ax.text(0.5, 0.5, '暂无数据\n导入 / 载入示例 / 手工录入后出图',
-            ha='center', va='center', fontsize=11)
+            ha='center', va='center', fontsize=13 * plotting.FIT_SCALE)
     ax.axis('off')
     return png(fig)
 

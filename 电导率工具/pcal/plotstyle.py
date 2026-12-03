@@ -17,12 +17,13 @@ matplotlib 的 ``fontsize=10`` 只是**画布上**的 10 pt。图片插进 Word 
 1. **画布宽度 = 插入宽度**。``FIG_W` 定死为 11.5 cm（= 4.5276 in），
    报告里所有 ``rb.figure(..., width_cm=FIG_W_CM)`` 用同一个值，
    于是缩放比恒为 1.000，``fontsize`` 就是**印刷真字号**。
-2. **字号一律 9 pt**（``FS_TICK``/``FS_LABEL``/``FS_LEGEND``/``FS_ANNOT``）。
-   正文五号是 10.5 pt，图内文字小一号（9 pt）是期刊惯例，
-   既比正文轻、又不至于小到看不清。图题由 docxkit 排五号，不归本文件管。
+2. **最终印刷字号**：刻度 14 pt、轴标题 15 pt、图例/标注 13 pt。
+   本模块画布宽度与报告插入宽度均为 11.5 cm，缩放比为 1，因此代码字号
+   等于印刷字号。图题由 docxkit 排五号，不归本文件管。
 3. **字体** Times New Roman（西文/数字）+ 微软雅黑（中文兜底）；
    数学符号走 STIX（``mathtext.fontset='stix'``），与 Times 同族。
-4. **线宽/标记** 轴框 1.0、刻度 0.9、拟合线 1.2、数据点 5.0。
+4. **线宽/标记** 光滑数据/拟合曲线 1.5 pt、轴框 1.0、刻度 0.9、数据点 5.0。
+   所有坐标轴只在左侧/下侧显示刻度，保留四边框；逐 ax 处理多面板图。
 5. **标签只用纯 Unicode，不要 `$...$` 混排中文**。mathtext 走 STIX，
    没有中文字形，会把「相对理论值偏差」整串渲染成方框（实测踩过）。
    要斜体就用 Unicode 斜体字符或单独 run，别把中文塞进 ``$ $``。
@@ -52,20 +53,20 @@ FIG_H_PANEL3 = 2.95
 FIG_W_WIDE_CM = 11.5
 
 # ---------------------------------------------------------------- 字号
-#: 刻度数字
-FS_TICK = 9
+#: 目标印刷字号（pt）。画布宽 == 报告插入宽，故无需再乘缩放比。
+FS_TICK = 14
 #: 轴标签
-FS_LABEL = 9
+FS_LABEL = 15
 #: 图例
-FS_LEGEND = 9
+FS_LEGEND = 13
 #: 图内标注（离群点姓名、RSD 等）
-FS_ANNOT = 8
+FS_ANNOT = 13
 
 # ---------------------------------------------------------------- 线宽
 LW_AXES = 1.0
 LW_TICK = 0.9
-LW_FIT = 1.2
-LW_DATA = 1.0
+LW_FIT = 1.5
+LW_DATA = 1.5
 MS_DATA = 5.0
 
 # ---------------------------------------------------------------- 导出
@@ -96,13 +97,17 @@ def apply_style():
 
 
 def style_axes(ax, grid=False):
-    """统一的坐标轴样式：四边框、刻度朝内、只在上下左右都出刻度。"""
+    """统一坐标轴：四边框、刻度朝内，只显示左侧/下侧刻度。"""
     for spine in ax.spines.values():
         spine.set_linewidth(LW_AXES)
     ax.tick_params(direction='in', length=3.2, width=LW_TICK,
-                   labelsize=FS_TICK, top=True, right=True)
+                   labelsize=FS_TICK, top=False, right=False, bottom=True, left=True)
     ax.xaxis.label.set_size(FS_LABEL)
     ax.yaxis.label.set_size(FS_LABEL)
+    legend = ax.get_legend()
+    if legend is not None:
+        for text in legend.get_texts():
+            text.set_fontsize(FS_LEGEND)
     if grid:
         ax.grid(True, ls=':', lw=0.6, color='0.75', zorder=0)
     return ax

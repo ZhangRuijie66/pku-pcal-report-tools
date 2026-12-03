@@ -273,7 +273,8 @@ def _preview(kind, cfg, data, query):
 
     def nodata():
         fig, ax = plt.subplots(figsize=(5, 3), dpi=100)
-        ax.text(0.5, 0.5, 'no data', ha='center', va='center')
+        ax.text(0.5, 0.5, 'no data', ha='center', va='center',
+                fontsize=13 * plotting.CURVE_SCALE)
         ax.axis('off')
         return png(fig)
 
