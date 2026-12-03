@@ -125,7 +125,7 @@ def make_n2_series_figure(an):
         E, I = cyc[:, 0], cyc[:, 1] * 1e6
         ax.plot(E, _smooth(I, an.cfg.get('smooth_window', 9)),
                 color=colors[rate_label], linewidth=1.0,
-                label='中Pt电极的%s V·s⁻¹' % rate_label)
+                label='%s V·s⁻¹' % rate_label)
         ys.append(I)
         es.append(E)
     ax.legend(frameon=False, fontsize=10, loc='lower right')
@@ -169,10 +169,8 @@ def make_o2_series_figure(an):
     b = an.file('n2_blank')
     if b is not None:
         seg = b.reductive_seg()
-        _, suffix = branch_labels(seg)
         E, I = seg[:, 0], _smooth(seg[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
-        ax.plot(E, I, color=C_N2, linewidth=1.0,
-                label='N₂饱和空白' + suffix)
+        ax.plot(E, I, color=C_N2, linewidth=1.0, label='N₂')
         ys.append(I)
         es.append(E)
     for cond, color in (('still', C_STILL), ('slow', C_SLOW), ('fast', C_FAST)):
@@ -181,10 +179,8 @@ def make_o2_series_figure(an):
             continue
         f = an.file('o2_' + cond)
         seg = f.reductive_seg()
-        _, suffix = branch_labels(seg)
         E, I = seg[:, 0], _smooth(seg[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
-        ax.plot(E, I, color=color, linewidth=1.0,
-                label='O₂饱和-' + it['label'] + suffix)
+        ax.plot(E, I, color=color, linewidth=1.0, label='O₂-' + it['label'])
         ys.append(I)
         es.append(E)
     ax.legend(frameon=False, fontsize=10, loc='lower right')

@@ -688,25 +688,21 @@ class FigurePresentationTests(unittest.TestCase):
         self.assertEqual(self.plotting.branch_labels(seg[::-1]),
                          ('还原支', '还原支（反扫支）'))
 
-    def test_n2_legend_identifies_pt_and_scan_rates(self):
+    def test_n2_legend_only_shows_scan_rates(self):
         fig = self.plotting.make_n2_series_figure(self.an)
         try:
             labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
         finally:
             self.plotting.plt.close(fig)
-        self.assertEqual(labels, ['中Pt电极的0.5 V·s⁻¹', '中Pt电极的0.2 V·s⁻¹',
-                                  '中Pt电极的0.1 V·s⁻¹'])
+        self.assertEqual(labels, ['0.5 V·s⁻¹', '0.2 V·s⁻¹', '0.1 V·s⁻¹'])
 
-    def test_o2_legend_identifies_blank_and_actual_branch(self):
+    def test_o2_legend_only_shows_gas_and_stirring_condition(self):
         fig = self.plotting.make_o2_series_figure(self.an)
         try:
             labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
         finally:
             self.plotting.plt.close(fig)
-        seg = self.an.file('n2_blank').reductive_seg()
-        self.assertIn('N₂饱和空白' + self.plotting.branch_labels(seg)[1], labels)
-        self.assertTrue(all(label.endswith(self.plotting.branch_labels(seg)[1])
-                            for label in labels))
+        self.assertEqual(labels, ['N₂', 'O₂-电解质静止', 'O₂-低速搅拌', 'O₂-快速搅拌'])
 
     def test_power_axis_has_no_fixed_empty_right_margin(self):
         fig = self.plotting.make_dmfc_power_figure(self.an)
