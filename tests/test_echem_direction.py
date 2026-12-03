@@ -704,6 +704,22 @@ class FigurePresentationTests(unittest.TestCase):
             self.plotting.plt.close(fig)
         self.assertEqual(labels, ['N₂', 'O₂-电解质静止', 'O₂-低速搅拌', 'O₂-快速搅拌'])
 
+    def test_figure_typography_and_tick_direction(self):
+        fig = self.plotting.make_o2_series_figure(self.an)
+        try:
+            ax = fig.axes[0]
+            self.assertEqual(ax.xaxis.label.get_size(), 15)
+            self.assertEqual(ax.yaxis.label.get_size(), 15)
+            self.assertTrue(all(t.get_fontsize() == 14
+                                for t in ax.get_xticklabels() + ax.get_yticklabels()))
+            self.assertTrue(all(t.get_fontsize() == 13
+                                for t in ax.get_legend().get_texts()))
+            self.assertTrue(all(line.get_linewidth() == 1.5 for line in ax.lines))
+            self.assertFalse(ax.xaxis.get_major_ticks()[0].tick2line.get_visible())
+            self.assertFalse(ax.yaxis.get_major_ticks()[0].tick2line.get_visible())
+        finally:
+            self.plotting.plt.close(fig)
+
     def test_power_axis_has_no_fixed_empty_right_margin(self):
         fig = self.plotting.make_dmfc_power_figure(self.an)
         try:
