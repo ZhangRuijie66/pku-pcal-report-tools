@@ -406,17 +406,20 @@ def _sec_o2(rb, an, fig_o2, fig_orr):
     orr = an.orr
     rb.heading('3.2 O₂氛围下硫酸循环伏安曲线分析', 2)
     rb.heading('3.2.1 不同搅拌速度的循环伏安曲线', 3)
-    rb.para('O₂ 饱和下，将不同搅拌速度下各 CV 曲线的还原支与 N₂ 饱和下的空白'
+    blank = an.file('n2_blank')
+    branch, suffix = plotting.branch_labels(blank.reductive_seg())
+    rb.para('O₂ 饱和下，将不同搅拌速度下各 CV 曲线的%s与 N₂ 饱和下的空白'
             '曲线合并，结果如图4所示，其中数据点均取自 %s。'
-            % _seg_txt(an, 'n2_blank'))
-    rb.figure(fig_o2, caption='图4  不同搅速下O₂饱和硫酸溶液的CV曲线', width_cm=12.5)
+            % (branch, _seg_txt(an, 'n2_blank')))
+    rb.figure(fig_o2, caption='图4  N₂饱和空白与不同搅速下O₂饱和硫酸溶液的%s的CV曲线'
+              % suffix, width_cm=12.5)
     rb.para('从图4可看出，在高电位区域，不同搅拌速度的 CV 曲线几乎重合。'
-            '高电位区域可分成两个部分：在 0.7 V 以上，O₂ 还未开始还原，'
-            '曲线自然重合；而在 0.5~0.7 V，O₂ 已经开始还原而曲线仍接近重合。'
-            '这是因为该区域是动力学控制区，此时反应速控因素不是 O₂ 能否运送到'
-            '电极表面，而是 O₂ 分子在电极表面发生断键、电子转移这一系列化学'
-            '反应本身的速度。这个本征反应速度只与电极电位、电极催化剂活性'
-            '和温度有关，与传质关系很小。')
+            '该区域可分为两个部分：在 0.7 V 以上，O₂ 的还原电流很小，'
+            '搅拌引起的差异难以分辨；而在 0.5~0.7 V，O₂ 已开始还原，'
+            '不同搅速下曲线仍接近重合，说明反应主要受界面电子转移过程控制，'
+            '液相传质尚未成为主要限制环节。严格来说，电极反应包含电子转移'
+            '与反应物、产物的液相传质等多个动力学环节，因此更适宜将此处'
+            '称为以界面电子转移控制为主的区域，而不宜简单称为“动力学控制区”。')
     rb.para([
         '在低电位区域，搅拌越剧烈，电流越大。该区域为扩散控制区，'
         '此时反应速控因素完全转变为 O₂ 从溶液传输到电极表面的速度。'
@@ -510,7 +513,8 @@ def _sec_dmfc(rb, an, fig_curves, fig_pol, fig_pow):
         rb.para('ORR 与 MOR 曲线没有可用的公共工作区，请检查起始电位判据。')
     rb.figure(fig_pol, caption='图9  DMFC电池的极化曲线', width_cm=13.0)
 
-    rb.heading('3.4.2 DMFC的输出电压-输出功率曲线', 3)
+    rb.heading('3.4.2 DMFC的输出电压-输出功率曲线', 3,
+               page_break_before=True)
     if d:
         n_pts = len(d['i_grid'])
         rb.para([
@@ -561,7 +565,7 @@ def _sec_results(rb, an):
     rb.para([
         '在 O₂ 饱和条件下，搅拌只显著改变低电势区（扩散控制区）的电流：'
         '搅拌越强电流越大，快速搅拌下因层流被破坏而出现强烈噪声；高电势区'
-        '（动力学控制区）曲线基本重合。按统一的差值判据（扣空白信号越过 ',
+        '（以界面电子转移控制为主的区域）曲线基本重合。按统一的差值判据（扣空白信号越过 ',
         sci(orr.get('threshold', 1e-6), 1), ' A）确定 ORR 还原支起始还原电势为 ',
         ('t', fv(orr.get('onset_red')), ITALIC), ' V、氧化支为 ',
         ('t', fv(orr.get('onset_ox')), ITALIC), ' V，'

@@ -673,5 +673,49 @@ class ReversedDataTests(unittest.TestCase):
         self.assertGreater(an.dmfc['P_max'], 0)
 
 
+class FigurePresentationTests(unittest.TestCase):
+    def setUp(self):
+        self.analysis = support.load_module(TOOL, 'analysis')
+        self.plotting = support.load_module(TOOL, 'plotting')
+        cfg = self.analysis.default_config()
+        cfg['data_dir'] = str(FIXTURES)
+        self.an = self.analysis.Analysis(cfg).run()
+
+    def test_branch_labels_follow_scan_direction(self):
+        seg = np.array([[0.2, 0], [0.5, 0]])
+        self.assertEqual(self.plotting.branch_labels(seg),
+                         ('氧化支', '氧化支（顺扫支）'))
+        self.assertEqual(self.plotting.branch_labels(seg[::-1]),
+                         ('还原支', '还原支（反扫支）'))
+
+    def test_n2_legend_identifies_pt_and_scan_rates(self):
+        fig = self.plotting.make_n2_series_figure(self.an)
+        try:
+            labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
+        finally:
+            self.plotting.plt.close(fig)
+        self.assertEqual(labels, ['中Pt电极的0.5 V·s⁻¹', '中Pt电极的0.2 V·s⁻¹',
+                                  '中Pt电极的0.1 V·s⁻¹'])
+
+    def test_o2_legend_identifies_blank_and_actual_branch(self):
+        fig = self.plotting.make_o2_series_figure(self.an)
+        try:
+            labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
+        finally:
+            self.plotting.plt.close(fig)
+        seg = self.an.file('n2_blank').reductive_seg()
+        self.assertIn('N₂饱和空白' + self.plotting.branch_labels(seg)[1], labels)
+        self.assertTrue(all(label.endswith(self.plotting.branch_labels(seg)[1])
+                            for label in labels))
+
+    def test_power_axis_has_no_fixed_empty_right_margin(self):
+        fig = self.plotting.make_dmfc_power_figure(self.an)
+        try:
+            xmax = fig.axes[0].get_xlim()[1]
+        finally:
+            self.plotting.plt.close(fig)
+        self.assertAlmostEqual(xmax, float(np.max(self.an.dmfc['E_cell'])) * 1.06)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

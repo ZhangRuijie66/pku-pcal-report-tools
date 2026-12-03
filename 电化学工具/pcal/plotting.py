@@ -33,7 +33,7 @@ C_BLANK = '#e8a8b0'      # 空白（浅粉）
 C_ORR = 'black'
 C_MOR = '#d62728'
 
-E_LABEL = r'$E$(vs. SCE) / V'
+E_LABEL = r'$E$ (vs. SCE) / V'
 I_LABEL = r'$i$ / $10^{-6}$A'
 
 XLIM = (-0.4, 1.2)
@@ -48,7 +48,7 @@ def _style_axes(ax):
     ax.yaxis.label.set_size(11)
 
 
-def _cv_axes(ax, y_ua=None, cathodic_sign=1, xlim=XLIM):
+def _cv_axes(ax, y_ua=None, cathodic_sign=1, xlim=None, e_v=None):
     """CV 图的公共轴样式：**让阴极电流朝下**、电势窗口。
 
     ⚠️ 不能无条件 ``invert_yaxis()``。纵轴该怎么倒取决于电流极性：
@@ -66,7 +66,14 @@ def _cv_axes(ax, y_ua=None, cathodic_sign=1, xlim=XLIM):
     """
     ax.set_xlabel(E_LABEL)
     ax.set_ylabel(I_LABEL)
-    ax.set_xlim(*xlim)
+    if xlim is not None:
+        ax.set_xlim(*xlim)
+    elif e_v is not None and len(e_v):
+        lo, hi = float(np.min(e_v)), float(np.max(e_v))
+        pad = max(0.015, 0.025 * (hi - lo))
+        ax.set_xlim(lo - pad, hi + pad)
+    else:
+        ax.set_xlim(*XLIM)
     if y_ua is not None and len(y_ua):
         lo, hi = float(np.min(y_ua)), float(np.max(y_ua))
         pad = max(0.08 * (hi - lo), 0.3)
@@ -80,6 +87,14 @@ def _cath(an):
     """整份数据的阴极电流符号（取空白 CV 的判定；没有就按 CHI 默认 +1）。"""
     f = an.file('n2_blank') if an is not None else None
     return int(getattr(f, 'cathodic_sign', 1) or 1) if f is not None else 1
+
+
+def branch_labels(seg):
+    """按实际扫描方向生成还原/氧化支与反扫/顺扫支说明。"""
+    delta = float(seg[-1, 0] - seg[0, 0])
+    branch = '还原支' if delta < 0 else '氧化支'
+    direction = '反扫支' if delta < 0 else '顺扫支'
+    return branch, '%s（%s）' % (branch, direction)
 
 
 def _smooth(y, w):
@@ -100,7 +115,7 @@ def make_n2_series_figure(an):
     """N₂ 饱和硫酸溶液三个扫速的整圈 CV 叠加（图2）。"""
     fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW)
     colors = {'0.5': 'black', '0.2': '#d62728', '0.1': '#1f77b4'}
-    ys = []
+    ys, es = [], []
     for rate_label, key in (('0.5', 'n2_05'), ('0.2', 'n2_02'),
                             ('0.1', 'n2_blank')):
         f = an.file(key)
@@ -110,10 +125,12 @@ def make_n2_series_figure(an):
         E, I = cyc[:, 0], cyc[:, 1] * 1e6
         ax.plot(E, _smooth(I, an.cfg.get('smooth_window', 9)),
                 color=colors[rate_label], linewidth=1.0,
-                label='%s V·s⁻¹' % rate_label)
+                label='中Pt电极的%s V·s⁻¹' % rate_label)
         ys.append(I)
+        es.append(E)
     ax.legend(frameon=False, fontsize=10, loc='lower right')
-    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an))
+    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an),
+             e_v=np.concatenate(es) if es else None)
     return fig
 
 
@@ -139,54 +156,66 @@ def make_esa_figure(an):
     m = (E6 >= esa['lo']) & (E6 <= esa['hi'])
     ax.fill_between(E6[m], base, I6[m],
                     color='gray', alpha=0.25, linewidth=0)
-    _cv_axes(ax, I, cathodic_sign=_cath(an))
+    _cv_axes(ax, I, cathodic_sign=_cath(an), e_v=E)
     return fig
 
 
 # ---------------------------------------------------------------- 图4 O₂ 搅拌系列
 def make_o2_series_figure(an):
-    """不同搅拌条件还原支与 N₂ 空白叠加（图4）。"""
-    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW)
-    ys = []
+    """N₂ 饱和空白与不同搅拌条件下的 O₂ 还原支叠加（图4）。"""
+    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW,
+                           layout='constrained')
+    ys, es = [], []
     b = an.file('n2_blank')
     if b is not None:
-        s5 = b.reductive_seg()
-        E, I = s5[:, 0], _smooth(s5[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
-        ax.plot(E, I, color=C_N2, linewidth=1.0, label='N₂')
+        seg = b.reductive_seg()
+        _, suffix = branch_labels(seg)
+        E, I = seg[:, 0], _smooth(seg[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
+        ax.plot(E, I, color=C_N2, linewidth=1.0,
+                label='N₂饱和空白' + suffix)
         ys.append(I)
+        es.append(E)
     for cond, color in (('still', C_STILL), ('slow', C_SLOW), ('fast', C_FAST)):
         it = an.o2.get(cond)
         if not it:
             continue
         f = an.file('o2_' + cond)
-        s5 = f.reductive_seg()
-        E, I = s5[:, 0], _smooth(s5[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
-        ax.plot(E, I, color=color, linewidth=1.0, label='O₂-' + it['label'])
+        seg = f.reductive_seg()
+        _, suffix = branch_labels(seg)
+        E, I = seg[:, 0], _smooth(seg[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
+        ax.plot(E, I, color=color, linewidth=1.0,
+                label='O₂饱和-' + it['label'] + suffix)
         ys.append(I)
+        es.append(E)
     ax.legend(frameon=False, fontsize=10, loc='lower right')
-    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an))
+    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an),
+             e_v=np.concatenate(es) if es else None)
     return fig
 
 
 # ---------------------------------------------------------------- 图5 N₂/O₂ 对比
 def make_orr_overlay_figure(an):
     """O₂ 低速搅拌与 N₂ 空白的整圈 CV 叠加（图5）。"""
-    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW)
-    ys = []
+    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW,
+                           layout='constrained')
+    ys, es = [], []
     b = an.file('n2_blank')
     if b is not None:
         cyc = b.cycle()
         E, I = cyc[:, 0], _smooth(cyc[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
         ax.plot(E, I, color=C_BLANK, linewidth=1.1, label='N₂饱和')
         ys.append(I)
+        es.append(E)
     o = an.file('o2_slow')
     if o is not None:
         cyc = o.cycle()
         E, I = cyc[:, 0], _smooth(cyc[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
         ax.plot(E, I, color=C_MAIN, linewidth=1.1, label='O₂饱和')
         ys.append(I)
+        es.append(E)
     ax.legend(frameon=False, fontsize=10, loc='lower right')
-    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an))
+    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an),
+             e_v=np.concatenate(es) if es else None)
     return fig
 
 
@@ -200,38 +229,44 @@ def make_meoh_figure(an):
         return fig
     cyc = f.cycle()
     E, I = cyc[:, 0], _smooth(cyc[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
-    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW)
+    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW,
+                           layout='constrained')
     ax.plot(E, I, color=C_MAIN, linewidth=1.1)
-    _cv_axes(ax, I, cathodic_sign=_cath(an))
+    _cv_axes(ax, I, cathodic_sign=_cath(an), e_v=E)
     return fig
 
 
 # ---------------------------------------------------------------- 图7 甲醇/空白
 def make_mor_overlay_figure(an):
     """甲醇与空白溶液整圈 CV 叠加（图7）。"""
-    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW)
-    ys = []
+    fig, ax = plt.subplots(figsize=(6.2, 4.6), dpi=DPI_PREVIEW,
+                           layout='constrained')
+    ys, es = [], []
     b = an.file('n2_blank')
     if b is not None:
         cyc = b.cycle()
         E, I = cyc[:, 0], _smooth(cyc[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
         ax.plot(E, I, color=C_BLANK, linewidth=1.1, label='空白')
         ys.append(I)
+        es.append(E)
     f = an.file('meoh')
     if f is not None:
         cyc = f.cycle()
         E, I = cyc[:, 0], _smooth(cyc[:, 1], an.cfg.get('smooth_window', 9)) * 1e6
         ax.plot(E, I, color=C_MAIN, linewidth=1.1, label='甲醇')
         ys.append(I)
-    ax.legend(frameon=False, fontsize=10, loc='upper right')
-    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an))
+        es.append(E)
+    ax.legend(frameon=False, fontsize=10, loc='upper left')
+    _cv_axes(ax, np.concatenate(ys) if ys else None, cathodic_sign=_cath(an),
+             e_v=np.concatenate(es) if es else None)
     return fig
 
 
 # ---------------------------------------------------------------- 图8 ORR/MOR
 def make_orr_mor_figure(an):
     """扣空白后的 ORR（还原支）与 MOR（氧化支）电流量值曲线（图8）。"""
-    fig, ax = plt.subplots(figsize=(6.8, 4.4), dpi=DPI_PREVIEW)
+    fig, ax = plt.subplots(figsize=(6.8, 4.4), dpi=DPI_PREVIEW,
+                           layout='constrained')
     ys = []
     if an.orr.get('E5') is not None:
         i = np.abs(an.orr['d5']) * 1e6
@@ -247,8 +282,14 @@ def make_orr_mor_figure(an):
         ax.set_ylim(-0.6, top * 1.12)
     ax.set_xlabel(E_LABEL)
     ax.set_ylabel(I_LABEL)
-    ax.set_xlim(*XLIM)
-    ax.legend(frameon=False, fontsize=10, loc='upper left')
+    es = [an.orr['E5']] if an.orr.get('E5') is not None else []
+    if an.mor.get('E6') is not None:
+        es.append(an.mor['E6'])
+    if es:
+        all_e = np.concatenate(es)
+        pad = max(0.015, 0.025 * float(np.ptp(all_e)))
+        ax.set_xlim(float(np.min(all_e)) - pad, float(np.max(all_e)) + pad)
+    ax.legend(frameon=False, fontsize=10, loc='upper right')
     _style_axes(ax)
     return fig
 
@@ -273,16 +314,20 @@ def make_dmfc_polarization_figure(an):
         fig, ax = plt.subplots()
         ax.text(0.5, 0.5, 'no DMFC data', ha='center', va='center')
         return fig
-    fig, ax = plt.subplots(figsize=(6.4, 4.4), dpi=DPI_PREVIEW)
+    fig, ax = plt.subplots(figsize=(6.4, 4.4), dpi=DPI_PREVIEW,
+                           layout='constrained')
     i = np.abs(d['i_grid']) * 1e6          # μA，正值
     ax.plot(i, d['E_orr'], color=C_ORR, linewidth=1.1, label='ORR')
     ax.plot(i, d['E_mor'], color=C_MOR, linewidth=1.1, label='MOR')
     ax.set_xlabel(r'$i$ / $10^{-6}$A')
     ax.set_ylabel(r'$E$(vs. SCE) / V')
     ax.set_xlim(0, float(np.max(i)) * 1.08)
-    ax.set_ylim(0, 0.7)
-    # 图例放左下：曲线在右端收拢到交点，右下角会被压住
-    ax.legend(frameon=False, fontsize=10, loc='lower left')
+    potentials = np.concatenate([d['E_orr'], d['E_mor']])
+    pad = max(0.015, 0.03 * float(np.ptp(potentials)))
+    ax.set_ylim(max(0, float(np.min(potentials)) - pad),
+                float(np.max(potentials)) + pad)
+    # 图例放右下：曲线在右端收拢到交点，左下与右上都有实测曲线
+    ax.legend(frameon=False, fontsize=10, loc='lower right')
     _style_axes(ax)
     return fig
 
@@ -295,7 +340,8 @@ def make_dmfc_power_figure(an):
         fig, ax = plt.subplots()
         ax.text(0.5, 0.5, 'no DMFC data', ha='center', va='center')
         return fig
-    fig, ax = plt.subplots(figsize=(6.4, 4.4), dpi=DPI_PREVIEW)
+    fig, ax = plt.subplots(figsize=(6.4, 4.4), dpi=DPI_PREVIEW,
+                           layout='constrained')
     E_cell, P = d['E_cell'], d['P'] * 1e9   # nW
     ax.plot(E_cell, P, color='black', linewidth=1.1)
     k = int(np.argmax(P))
@@ -304,7 +350,8 @@ def make_dmfc_power_figure(an):
                 textcoords='offset points', xytext=(8, 2), fontsize=9)
     ax.set_xlabel(r'$E_{cell}$ / V')
     ax.set_ylabel(r'$P$ / $10^{-9}$W')
-    ax.set_xlim(0, max(0.6, float(np.max(E_cell)) * 1.05))
-    ax.set_ylim(bottom=min(0, float(np.min(P))))
+    ax.set_xlim(0, float(np.max(E_cell)) * 1.06)
+    ax.set_ylim(bottom=min(0, float(np.min(P))),
+                top=max(1.0, float(np.max(P)) * 1.08))
     _style_axes(ax)
     return fig
