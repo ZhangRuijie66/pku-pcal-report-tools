@@ -1,27 +1,36 @@
 # -*- coding: utf-8 -*-
 """双液体系（环己烷-乙醇）沸点-成分图实验 —— 数据与计算内核。
 
-分析链条（参照 2025 年报告的做法，讲义《实验四》的数据处理要求）：
+分析链条（讲义《实验四》的数据处理要求）：
   1. 标准工作曲线：称量法配制一系列已知组成的滴瓶，测折射率，
-     用二次多项式拟合 n = A·x² + B·x + C（x 为组成变量）；
-  2. 离群点判断：学生化残差 |r| > 2 为可疑、|r| > 3 基本可认定；
-  3. 沸点测定：每个组成测沸点与气、液两相折射率（各平行两次），
+     以**乙醇质量分数**为横坐标作工作曲线（讲义原文）；
+  2. 拟合：质量分数口径用三次多项式（折射率在富乙醇端明显变平，
+     二次多项式无法同时拟合两端）；质量比口径保留二次多项式作对照；
+  3. 离群点判断：学生化残差 |r| > 2 为可疑、|r| > 3 基本可认定；
+  4. 沸点测定：每个组成测沸点与气、液两相折射率（各平行两次），
      平行读数分别由工作曲线反推后取平均，得两相组成；
-  4. 相图：气相线 / 液相线用参数 B 样条平滑（弧长参数化，避免近垂直
-     段的振荡），两支曲线差的最小值处即最低恒沸点；
-  5. 误差：由拟合系数的标准差与折射率读数误差传播出组成的标准差。
+  5. 相图：气相线 / 液相线用弧长参数化的保形三次插值（PCHIP）平滑
+     （避免近垂直段被 B 样条画出回环）；两支曲线组成重合处即最低恒沸点；
+  6. 误差：由拟合系数的标准差与折射率读数误差传播出组成的标准差。
 
 组成变量由 cfg['composition_mode'] 决定：
-  'ratio'（默认）  x = m(乙醇)/m(环己烷)，参照报告口径，二次拟合最优；
-  'frac'           x = m(乙醇)/(m(乙醇)+m(环己烷))，讲义字面口径。
+  'frac'（默认）   x = m(乙醇)/(m(乙醇)+m(环己烷))，讲义口径，三次拟合；
+  'ratio'          x = m(乙醇)/m(环己烷)，2025 参照报告口径，二次拟合。
+                   仅用于复现旧报告；滴瓶质量比超过 1 时纯乙醇锚点 x=1
+                   不再位于端点，不要用于新数据。
 """
 from __future__ import annotations
 
 import numpy as np
-from scipy.interpolate import make_interp_spline
+from scipy.interpolate import PchipInterpolator
+from scipy.optimize import brentq
 
 AZEO_SEARCH_PTS = 1500          # 相图曲线加密采样点数
 AZEO_EDGE_FRACTION = 0.05       # 恒沸点搜索时两端排除的比例（纯组分端两线重合）
+
+#: 各组成变量口径的拟合次数。质量分数用三次（富乙醇端变平），
+#: 质量比沿用参照报告的二次。
+FIT_DEGREE = {'frac': 3, 'ratio': 2}
 
 
 # ---------------------------------------------------------------- 示例数据
@@ -192,9 +201,138 @@ def _studentized(xs, ns, order=2):
 
 
 # ---------------------------------------------------------------- 工作曲线
+def polyval_fit(fit, x):
+    """按 fit 的系数算 n(x)：n = D x³ + A x² + B x + C（D=0 即二次）。"""
+    if not fit:
+        return np.nan
+    x = np.asarray(x, float)
+    return (float(fit.get('D') or 0.0) * x ** 3
+            + float(fit['A']) * x ** 2
+            + float(fit['B']) * x + float(fit['C']))
+
+
+def poly_deriv(fit, x):
+    """dn/dx = 3D x² + 2A x + B。"""
+    x = np.asarray(x, float)
+    return (3.0 * float(fit.get('D') or 0.0) * x ** 2
+            + 2.0 * float(fit['A']) * x + float(fit['B']))
+
+
+def _is_monotonic(fit, n=201):
+    d = poly_deriv(fit, np.linspace(0.0, 1.0, n))
+    return bool(np.all(d <= 0) or np.all(d >= 0))
+
+
+def _pchip_nodes(fit):
+    px = np.asarray(fit.get('px') or [], float)
+    pn = np.asarray(fit.get('pn') or [], float)
+    ok = np.isfinite(px) & np.isfinite(pn)
+    px, pn = px[ok], pn[ok]
+    if px.size < 2:
+        return None, None, None
+    order = np.argsort(px, kind='stable')
+    px, pn = px[order], pn[order]
+    ux, uy = [px[0]], [pn[0]]
+    for xi, yi in zip(px[1:], pn[1:]):
+        if abs(xi - ux[-1]) < 1e-12:
+            uy[-1] = 0.5 * (uy[-1] + yi)
+        else:
+            ux.append(xi)
+            uy.append(yi)
+    ux, uy = np.asarray(ux), np.asarray(uy)
+    return ux, uy, PchipInterpolator(ux, uy, extrapolate=False)
+
+
+def pchip_derivative(fit, x):
+    """保形插值在 x 处的斜率（用于组成的不确定度）。"""
+    ux, uy, sp = _pchip_nodes(fit)
+    if sp is None or not (ux[0] <= x <= ux[-1]):
+        return float('nan')
+    return float(sp.derivative()(x))
+
+
+def _pchip_inverse(fit, nv):
+    """保形三次插值反解：用于三次曲线在 [0,1] 内非单调的兜底。
+
+    数据本身（n 随乙醇质量分数单调下降）支持单调插值；PCHIP 通过全部
+    标准点且保持单调，能保证纯组分锚点严格回到 0 和 1。
+    """
+    ux, uy, sp = _pchip_nodes(fit)
+    if sp is None:
+        return np.nan
+    if nv > uy.max() + 1e-12 or nv < uy.min() - 1e-12:
+        return np.nan
+    for i in range(len(ux) - 1):
+        a, b = uy[i], uy[i + 1]
+        if min(a, b) - 1e-12 <= nv <= max(a, b) + 1e-12:
+            if abs(b - a) < 1e-15:
+                return float(min(max(ux[i], 0.0), 1.0))
+            try:
+                root = brentq(lambda t: float(sp(t)) - nv,
+                              ux[i], ux[i + 1], xtol=1e-12)
+            except ValueError:
+                continue
+            return float(min(max(root, 0.0), 1.0))
+    return np.nan
+
+
+def curve_inverse(fit, nv):
+    """由折射率反推组成：解 D x³ + A x² + B x + C = n。
+
+    二次（质量比口径）保持原来的取根规则；三次（质量分数口径）若在
+    [0,1] 内单调，则唯一实根；若出现非单调（数据在端点附近稀疏时可能），
+    改用经过标准点的保形插值反解，避免取到错误的支。
+    """
+    if not fit:
+        return np.nan
+    deg = int(fit.get('degree') or 2)
+    if deg >= 3:
+        if fit.get('inversion') == 'pchip':
+            return _pchip_inverse(fit, nv)
+        D = float(fit.get('D') or 0.0)
+        coef = [D, fit['A'], fit['B'], fit['C'] - nv]
+        roots = np.roots(coef)
+        cand = [float(r.real) for r in roots
+                if abs(r.imag) < 1e-7 and -AO_INV_TOL <= r.real <= 1.0 + AO_INV_TOL]
+        if not cand:
+            return np.nan
+        if len(cand) == 1:
+            x = cand[0]
+        else:
+            # 多根只可能出现在非单调曲线上（理论上不会走到这里）；
+            # 取导数绝对值最大的根，数值上最稳定。
+            x = max(cand, key=lambda r: abs(float(poly_deriv(fit, r))))
+        return float(min(max(x, 0.0), 1.0))
+
+    # ---- 二次（质量比口径）：保持参照实现的取根规则 ----
+    A, B, C = fit['A'], fit['B'], fit['C']
+    disc = B * B - 4.0 * A * (C - nv)
+    if A == 0 or disc < 0:
+        return np.nan
+    sq = np.sqrt(disc)
+    x_v = -B / (2.0 * A)
+    roots = [(-B - sq) / (2.0 * A), (-B + sq) / (2.0 * A)]
+    cand = [r for r in roots if -AO_INV_TOL <= r <= 1.0 + AO_INV_TOL]
+    if not cand:
+        return np.nan
+    if len(cand) == 1:
+        x = cand[0]
+    else:
+        far = max(abs(r - x_v) for r in cand)
+        tied = [r for r in cand if far - abs(r - x_v) < 1e-6]
+        x = min(tied, key=lambda r: min(abs(r), abs(r - 1.0)))
+    return float(min(max(x, 0.0), 1.0))
+
+
+# 兼容旧调用名
+quadratic_inverse = curve_inverse
+
+
 def fit_curve(data, cfg):
-    """工作曲线：合并纯组分两点 + 滴瓶，二次拟合（可选剔除点）。"""
-    mode = cfg.get('composition_mode') or 'ratio'
+    """工作曲线：合并纯组分两点 + 滴瓶，按口径作多项式拟合（可选剔除点）。"""
+    mode = cfg.get('composition_mode') or 'frac'
+    deg = FIT_DEGREE.get(mode, 3)
+    min_pts = deg + 2          # 留至少 1 个残差自由度，协方差才可估
     bottles = data.get('curve') or []
     x_b = composition_variable([b.get('m1') for b in bottles],
                                [b.get('m2') for b in bottles], mode)
@@ -214,7 +352,7 @@ def fit_curve(data, cfg):
                 and p['x'] is not None and np.isfinite(p['x']))
 
     valid = [i for i, p in enumerate(pts) if _usable(p)]
-    if len(valid) < 4:
+    if len(valid) < min_pts:
         # 数据不足（空数据、缺纯组分锚点或滴瓶过少）：拟合返回 None，
         # 由 analyze() 给「待输入」警告；下游反推/恒沸点自然退化为
         # nan／「有效数据点不足」，不崩。
@@ -233,21 +371,50 @@ def fit_curve(data, cfg):
     keep_pos = np.array([pos[i] for i in keep])
 
     def _fit(idx):
-        c, cov = np.polyfit(xs[idx], ns[idx], 2, cov=True)
+        c, cov = np.polyfit(xs[idx], ns[idx], deg, cov=True)
         pred = np.polyval(c, xs[idx])
         ss_res = float(((pred - ns[idx]) ** 2).sum())
         ss_tot = float(((ns[idx] - ns[idx].mean()) ** 2).sum())
         se = np.sqrt(np.diag(cov))
-        return {'A': float(c[0]), 'B': float(c[1]), 'C': float(c[2]),
-                'se_A': float(se[0]), 'se_B': float(se[1]), 'se_C': float(se[2]),
-                'r2': 1.0 - ss_res / ss_tot if ss_tot > 0 else float('nan'),
-                'n': int(idx.size)}
+        if deg >= 3:
+            D, A, B, C = c[0], c[1], c[2], c[3]
+            seD, seA, seB, seC = se[0], se[1], se[2], se[3]
+        else:
+            D, seD = 0.0, 0.0
+            A, B, C = c[0], c[1], c[2]
+            seA, seB, seC = se[0], se[1], se[2]
+        out = {'degree': int(deg), 'A': float(A), 'B': float(B),
+               'C': float(C), 'D': float(D),
+               'se_A': float(seA), 'se_B': float(seB), 'se_C': float(seC),
+               'se_D': float(seD),
+               'r2': 1.0 - ss_res / ss_tot if ss_tot > 0 else float('nan'),
+               's': (float(np.sqrt(ss_res / (idx.size - deg - 1)))
+                     if idx.size > deg + 1 else float('nan')),
+               'n': int(idx.size),
+               'px': [float(v) for v in xs[idx]],
+               'pn': [float(v) for v in ns[idx]]}
+        # 同组数据的二次拟合优度（只用于报告里说明为什么用三次）
+        out['r2_quad'] = out['r2']
+        if deg >= 3 and idx.size >= 3 and ss_tot > 0:
+            c2 = np.polyfit(xs[idx], ns[idx], 2)
+            ss2 = float(((np.polyval(c2, xs[idx]) - ns[idx]) ** 2).sum())
+            out['r2_quad'] = 1.0 - ss2 / ss_tot
+        out['monotonic'] = _is_monotonic(out)
+        # 质量分数口径：三次拟合既能保持单调、拟合优度又足够高时，直接用它；
+        # 否则工作曲线与反解用保形插值——它通过全部标准点、保持单调，
+        # 端点锚点严格闭合。三次拟合仍用于离群点判断。
+        if deg >= 3:
+            out['inversion'] = ('cubic' if (out['monotonic'] and out['r2'] >= 0.99)
+                                else 'pchip')
+        else:
+            out['inversion'] = 'quadratic'
+        return out
 
     fit_all = _fit(np.array(range(len(valid))))
-    fit = _fit(keep_pos) if len(keep_pos) >= 4 else fit_all
+    fit = _fit(keep_pos) if len(keep_pos) >= min_pts else fit_all
 
-    resid_all, _ = _studentized(xs, ns)
-    resid_keep, _ = _studentized(xs[keep_pos], ns[keep_pos])
+    resid_all, _ = _studentized(xs, ns, order=deg)
+    resid_keep, _ = _studentized(xs[keep_pos], ns[keep_pos], order=deg)
     keep_pos_list = keep_pos.tolist()
     for j, p in enumerate(pts):
         if j not in pos:
@@ -285,12 +452,23 @@ def analyze_boiling(data, cfg, fit):
             if any(np.isfinite(v) for v in wg_vals) else np.nan
         wl = float(np.mean([v for v in wl_vals if np.isfinite(v)])) \
             if any(np.isfinite(v) for v in wl_vals) else np.nan
+        # 纯组分端点直接钉在 0/1：质量分数口径在纯乙醇端曲线很平，
+        # n 的最后一位读数差（0.0001）就能把反解推到 0.9，纯组分那组会被
+        # 误判成「气相比液相更极端」。端点的组成是已知的，不必反推。
+        vE, vC = b.get('v_ethanol'), b.get('v_cyclohexane')
+        if vE is not None and vC is not None:
+            if float(vC) == 0.0 and float(vE) > 0.0:
+                wg = wl = 1.0
+            elif float(vE) == 0.0 and float(vC) > 0.0:
+                wg = wl = 0.0
         rows.append({
             'index': i,
             'v_ethanol': b.get('v_ethanol'), 'v_cyclohexane': b.get('v_cyclohexane'),
             'n_g': ng, 'n_l': nl, 'wg': wg, 'wl': wl,
             'T_c': b.get('T_c'), 'T_K': (b['T_c'] + 273.15) if b.get('T_c') is not None else None,
-            'p_kpa': b.get('p_kpa'),
+            # 沸点数据没逐条记气压时，用封面的大气压强兜底
+            'p_kpa': (b.get('p_kpa') if b.get('p_kpa') not in (None, '')
+                      else cfg.get('pressure')),
             'n_g_raw': list(b.get('n_g') or []), 'n_l_raw': list(b.get('n_l') or []),
         })
     return rows
@@ -298,7 +476,12 @@ def analyze_boiling(data, cfg, fit):
 
 # ---------------------------------------------------------------- 相图与恒沸点
 def _branch_curve(w, T):
-    """弧长参数化的三次 B 样条，返回加密采样的 (x, T) 数组。"""
+    """弧长参数化的**保形**三次插值，返回加密采样的 (x, T) 数组。
+
+    原来的三次 B 样条在液相线左端近乎垂直处会让 x(t) 过冲，画出一个小回环
+    （2026-12 用户截图指出）。改成分别对 x(t)、T(t) 作 PCHIP：x 保持单调、
+    T 保持局部形状，曲线不会越出数据点的包络。
+    """
     w = np.asarray(w, float)
     T = np.asarray(T, float)
     ok = np.isfinite(w) & np.isfinite(T)
@@ -309,7 +492,7 @@ def _branch_curve(w, T):
         return np.empty((0, 2))
     order = np.argsort(w, kind='stable')
     w, T = w[order], T[order]
-    # 合并几乎重复的 x（加权平均），否则样条节点退化
+    # 合并几乎重复的 x（取平均），否则插值节点退化
     ux, ut = [w[0]], [T[0]]
     for xi, ti in zip(w[1:], T[1:]):
         if abs(xi - ux[-1]) < 1e-9:
@@ -317,16 +500,21 @@ def _branch_curve(w, T):
         else:
             ux.append(xi)
             ut.append(ti)
-    if len(ux) < 4:
+    if len(ux) < 2:
         return np.column_stack([ux, ut]) if ux else np.empty((0, 2))
     pts = np.column_stack([ux, ut])
     d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(pts, axis=0).T))]
+    keep = np.r_[True, np.diff(d) > 1e-12]
+    d, pts = d[keep], pts[keep]
+    if len(d) < 2:
+        return pts
     try:
-        sp = make_interp_spline(d, pts, k=3)
+        sx = PchipInterpolator(d, pts[:, 0])
+        st = PchipInterpolator(d, pts[:, 1])
     except ValueError:
         return pts
     s = np.linspace(d[0], d[-1], AZEO_SEARCH_PTS)
-    return sp(s)
+    return np.column_stack([sx(s), st(s)])
 
 
 def _envelope(pts, grid, width):
@@ -581,23 +769,49 @@ def find_azeotrope(rows):
 def sigma_composition(fit, x, sigma_n=0.0005):
     """由拟合系数与读数误差传播组成的不确定度。
 
-    n = A x² + B x + C 隐函数求导：
-      ∂x/∂A = −x²/(2Ax+B)   ∂x/∂B = −x/(2Ax+B)
-      ∂x/∂C = −1/(2Ax+B)    ∂x/∂n = 1/(2Ax+B)
+    三次：n = D x³ + A x² + B x + C，den = 3D x² + 2A x + B
+      ∂x/∂D = −x³/den  ∂x/∂A = −x²/den  ∂x/∂B = −x/den
+      ∂x/∂C = −1/den   ∂x/∂n = 1/den
+    二次：D=0，退化为原来的公式。
     """
     if not fit:          # 工作曲线未拟合：不确定度无从传播
         return float('nan'), {}
+    if fit.get('inversion') == 'pchip':
+        # 保形插值：σ_x 由局部斜率放大 —— 读数项 σ_n/|dn/dx|，
+        # 模型项取三次拟合的残差标准差 s/|dn/dx|。
+        slope = pchip_derivative(fit, x)
+        if not np.isfinite(slope) or abs(slope) < 1e-12:
+            return float('nan'), {}
+        parts = {'n': abs(sigma_n / slope),
+                 'model': abs(float(fit.get('s') or 0.0) / slope)}
+        total = float(np.sqrt(sum(v * v for v in parts.values())))
+        return total, parts
+    deg = int(fit.get('degree') or 2)
     A, B = fit['A'], fit['B']
     seA, seB, seC = fit['se_A'], fit['se_B'], fit['se_C']
-    den = 2.0 * A * x + B
-    if abs(den) < 1e-12:
-        return float('nan'), {}
-    parts = {
-        'A': abs((-x * x / den) * seA),
-        'B': abs((-x / den) * seB),
-        'C': abs((-1.0 / den) * seC),
-        'n': abs((1.0 / den) * sigma_n),
-    }
+    if deg >= 3:
+        D = float(fit.get('D') or 0.0)
+        seD = float(fit.get('se_D') or 0.0)
+        den = 3.0 * D * x * x + 2.0 * A * x + B
+        if abs(den) < 1e-12:
+            return float('nan'), {}
+        parts = {
+            'D': abs((-x ** 3 / den) * seD),
+            'A': abs((-x * x / den) * seA),
+            'B': abs((-x / den) * seB),
+            'C': abs((-1.0 / den) * seC),
+            'n': abs((1.0 / den) * sigma_n),
+        }
+    else:
+        den = 2.0 * A * x + B
+        if abs(den) < 1e-12:
+            return float('nan'), {}
+        parts = {
+            'A': abs((-x * x / den) * seA),
+            'B': abs((-x / den) * seB),
+            'C': abs((-1.0 / den) * seC),
+            'n': abs((1.0 / den) * sigma_n),
+        }
     total = float(np.sqrt(sum(v * v for v in parts.values())))
     return total, parts
 
@@ -613,12 +827,28 @@ def analyze(data, cfg):
         warnings.append('沸点测定少于 4 组，相图与恒沸点不可靠')
 
     curve = fit_curve(data, cfg)
+    need = FIT_DEGREE.get(curve['mode'], 3) + 2
     if curve['fit'] is None:
-        warnings.append('工作曲线有效数据点不足（少于 4 个），暂无法拟合：'
+        warnings.append('工作曲线有效数据点不足（少于 %d 个），暂无法拟合：'
                         '请在「纯组分折射率」与「标准工作曲线」里录入数据，'
-                        '或点「载入示例数据」演示')
-    elif curve['fit']['A'] <= 0:
-        warnings.append('工作曲线二次项系数 A ≤ 0，反推公式可能失真，请检查数据')
+                        '或点「载入示例数据」演示' % need)
+    elif curve['fit'].get('inversion') == 'pchip':
+        if not curve['fit'].get('monotonic', True):
+            warnings.append('三次拟合在 [0,1] 内非单调（纯乙醇端出现小幅回升），'
+                            '反解已改用经过标准点的保形插值；'
+                            '建议在 0.5~1 之间补测几个组成点')
+        else:
+            warnings.append('三次拟合的 R² = %.4f 偏低，工作曲线改用保形插值；'
+                            '建议检查数据或补测中间组成'
+                            % float(curve['fit'].get('r2') or 0.0))
+    if curve['mode'] == 'ratio':
+        bx = [p['x'] for p in curve['points']
+              if p['kind'] == 'bottle' and p['x'] is not None
+              and np.isfinite(p['x'])]
+        if bx and max(bx) > 1.05:
+            warnings.append('质量比口径下滴瓶组成最大为 %.2f（>1），'
+                            '纯乙醇锚点 x=1 不再位于端点，该口径不再适用；'
+                            '请把「组成变量」改为质量分数' % max(bx))
     rows = analyze_boiling(data, cfg, curve['fit'])
     bad = [r for r in rows if not np.isfinite(r['wg']) or not np.isfinite(r['wl'])]
     if bad:
@@ -646,7 +876,9 @@ def analyze(data, cfg):
     # 同一支上 wg 比 wl 更远离恒沸组成（气相比液相更极端），物理上不可能，
     # 历史上 frac 模式取错根时 10/16 组都长这样，而报告照常出图。
     inv = [r for r in rows if np.isfinite(r['wg']) and np.isfinite(r['wl'])]
-    viol = _phase_order_violations(inv)
+    azeo = find_azeotrope(rows)
+    viol = _phase_order_violations(
+        inv, w_az=azeo.get('w') if azeo.get('ok') else None)
     if viol:
         warnings.append(
             '有 %d 组数据的气相组成比液相组成更远离恒沸组成（%s），'
@@ -665,7 +897,6 @@ def analyze(data, cfg):
                         '请检查工作曲线数据是否覆盖到纯组分端'
                         % '；'.join(anchor_bad))
 
-    azeo = find_azeotrope(rows)
     sigma_n = float(cfg.get('sigma_n') or 0.0005)
     sig = {}
     if azeo.get('ok'):

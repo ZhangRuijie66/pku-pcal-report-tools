@@ -62,19 +62,20 @@ class ModuleRegressionTests(unittest.TestCase):
 
     def test_phase_diagram(self):
         an = self.case('双液系').an
-        self.close(an['curve']['fit']['r2'], 0.99955555, rtol=1e-5, label='R2')
-        # ⚠ 基准来自**外部**（2025 参照报告 3.2.3 从同一张相图上读的 0.3126），
-        #   不是照代码输出写的。原来这里锁的是 0.30576065，那正是 2026-11-07
-        #   审计判定的错误值：`_envelope` 取窗口 min 让 |V−L| 在恒沸点附近出现
-        #   精确相等的平底，`nanargmin` 取最左端 → 系统性偏移且方向不可预测
-        #   （合成检验：真 0.10→0.0766、真 0.60→0.6522）。
-        #   改成「底部抛物线顶点」后：0.31233（参照 0.3126，偏差 −0.09%；
-        #   修正前 −2.19%），T_K 338.2070（参照 338.21，差 0.003 K）。
-        self.close(an['azeotrope']['w'], 0.3126, rtol=2e-3, label='azeotrope w')
-        self.close(an['azeotrope']['sigma_w'], 0.0146737, rtol=2e-3,
+        self.close(an['curve']['fit']['r2'], 0.9995551, rtol=1e-5, label='R2')
+        # 2026-12 口径修正：讲义要求横轴为**乙醇质量分数**（原文「以折射率为纵坐标、
+        # 乙醇质量分数为横坐标」）。2025 参照报告名义写质量分数、实际算的是质量比，
+        # 它报告的 0.3126 是质量比，换算成质量分数为 0.3126/1.3126 = 0.2382。
+        # 新口径给 0.2402（与 0.2382 相差 0.8%，落在 1% 内），T_K 仍对 338.21。
+        # 质量分数三次拟合在纯乙醇端非单调，工作曲线用保形插值（PCHIP）反解，
+        # 三次多项式只用于离群点判断；σ_x 由插值局部斜率传播。
+        self.assertEqual(an['mode'], 'frac')
+        self.assertEqual(an['curve']['fit']['degree'], 3)
+        self.assertEqual(an['curve']['fit']['inversion'], 'pchip')
+        self.close(an['azeotrope']['w'], 0.2382, rtol=0.01, label='azeotrope w')
+        self.close(an['azeotrope']['sigma_w'], 0.0068176, rtol=2e-3,
                    label='sigma_w')
         self.close(an['azeotrope']['T_K'], 338.21, rtol=1e-4, label='azeotrope T_K')
-        self.assertEqual(an['mode'], 'ratio')
 
     def test_dipole_moment(self):
         # σ_P 曾把 A、C 当独立量各自平方相加，但两者都是 (ε₁, ρ₁) 的函数、

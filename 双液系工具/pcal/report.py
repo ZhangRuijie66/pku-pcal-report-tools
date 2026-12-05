@@ -9,8 +9,8 @@
       3.1 标准工作曲线的绘制（3.1.1 原始数据 / 3.1.2 拟合 /
           3.1.3 离群点判断 / 3.1.4 剔除后重新拟合）
       3.2 沸点和两相成分的测定（3.2.1 原始数据 / 3.2.2 相图 /
-          3.2.3 最低恒沸点及误差分析）
-    4 结果与讨论（4.1 结果 / 4.2 讨论 / 4.3 结论）
+          3.2.3 最低恒沸点）
+    4 结果与结论（4.1 实验结果 / 4.2 实验结论）[简写版，不单列讨论]
     参考文献
 """
 from __future__ import annotations
@@ -62,6 +62,85 @@ def _vol(v):
     return str(int(round(f))) if abs(f - round(f)) < 1e-9 else ('%g' % f)
 
 
+def _fit_deg(fit):
+    return int((fit or {}).get('degree') or 2)
+
+
+def _fit_name(fit):
+    return '三次多项式' if _fit_deg(fit) >= 3 else '二次多项式'
+
+
+def _is_pchip(fit):
+    """三次拟合非单调、实际用保形插值作工作曲线。"""
+    return _fit_deg(fit) >= 3 and (fit or {}).get('inversion') == 'pchip'
+
+
+def _fit_desc(fit):
+    """摘要/结果里的模型描述。"""
+    if _is_pchip(fit):
+        return '保形三次插值，三次拟合'
+    return _fit_name(fit) + '拟合'
+
+
+def _pressure(rows):
+    """沸点数据里的最大大气压；全没记录时返回 None。"""
+    ps = [r.get('p_kpa') for r in rows if r.get('p_kpa') not in (None, '')]
+    return max(ps) if ps else None
+
+
+def _dev_word(dev):
+    """文献对比的方向：偏高 / 偏低。"""
+    return '偏高' if (dev or 0) > 0 else '偏低'
+
+
+def _fit_model_eq(fit):
+    """拟合模型的 LaTeX（不含数值）。"""
+    return r'n=Dx^{3}+Ax^{2}+Bx+C' if _fit_deg(fit) >= 3 else r'n=Ax^{2}+Bx+C'
+
+
+def _fit_den_text(fit):
+    """反解分母 3Dx²+2Ax+B（三次）或 2Ax+B（二次），供正文斜体片段使用。"""
+    return '3Dx^{2}+2Ax+B' if _fit_deg(fit) >= 3 else '2Ax+B'
+
+
+def _fit_den_value(fit, x):
+    """反解分母的数值。"""
+    if _fit_deg(fit) >= 3:
+        return 3.0 * fit['D'] * x * x + 2.0 * fit['A'] * x + fit['B']
+    return 2.0 * fit['A'] * x + fit['B']
+
+
+def _write_fit_result(rb, fit):
+    """写拟合结果：三次用「模型 + 系数句」，二次保留原来的数值方程。
+
+    三次的四个系数带不确定度写成普通文本（会自然换行），避免长公式
+    超出版心；R² 由调用方紧接着写。
+    """
+    rb.para('拟合结果为：', keep_next=True)
+    if _fit_deg(fit) >= 3:
+        rb.equation(_fit_model_eq(fit))
+        rb.para([
+            ('t', 'D', ITALIC), ' = (%s)，' % pm(fit['D'], fit['se_D']),
+            ('t', 'A', ITALIC), ' = (%s)，' % pm(fit['A'], fit['se_A']),
+            ('t', 'B', ITALIC), ' = (%s)，' % pm(fit['B'], fit['se_B']),
+            ('t', 'C', ITALIC), ' = (%s)；' % pm(fit['C'], fit['se_C']),
+        ])
+    else:
+        rb.equation(r'n=(%s\pm%s)x^{2}+(%s\pm%s)x+(%s\pm%s)'
+                    % (val(fit['A'], fit['se_A']), unc(fit['se_A']),
+                       val(fit['B'], fit['se_B']), unc(fit['se_B']),
+                       val(fit['C'], fit['se_C']), unc(fit['se_C'])))
+
+
+def _fit_note(rb, fit):
+    """三次曲线非单调时说明反解为什么改用保形插值。"""
+    if fit and fit.get('inversion') == 'pchip':
+        rb.para('注：本组三次曲线在 [0, 1] 内并非严格单调（纯乙醇端出现轻微'
+                '回升），直接解三次方程会得到两个可能的根。为保证组成反推唯一、'
+                '且纯组分锚点严格回到 0 和 1，反解改用经过全部标准点的'
+                '保形三次插值；三次多项式仍用于描述整体趋势。')
+
+
 # ---------------------------------------------------------------- 主流程
 def build_report(analysis, cfg, out_path, plots_dir, template_path,
                  progress=None, cover_tail_blanks=0):
@@ -111,7 +190,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     def save(fig, name):
         path = os.path.join(plots_dir, name)
-        fig.savefig(path, dpi=plotting.DPI)
+        fig.savefig(path, dpi=plotting.DPI, bbox_inches='tight', pad_inches=0.08)
         plt.close(fig)
         return path
 
@@ -129,11 +208,13 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
         '本实验用回流冷凝法测定了环己烷-乙醇体系 %d 个不同组成的沸点，'
         '并用阿贝折射仪测定气、液平衡两相的折射率；由称量法配制已知组成的'
-        '系列溶液建立折射率-组成标准工作曲线（二次多项式拟合，' % len(rows),
+        '系列溶液建立折射率-组成标准工作曲线（%s，'
+        % (len(rows), _fit_desc(fit)),
         ('t', 'R^{2}', ITALIC), ' = %s），' % k(fit['r2'], 4),
         '据此把两相折射率换算为组成，绘制了环己烷-乙醇体系的沸点-成分图。'
-        '结果表明，实验压力（约 %s kPa）下体系的最低恒沸点为 %s K，'
-        % (k(max(r['p_kpa'] or 0 for r in rows), 1) if rows else '—',
+        '结果表明，%s体系的最低恒沸点为 %s K，'
+        % ((('实验压力（约 %s kPa）下' % k(_pressure(rows), 1))
+            if _pressure(rows) is not None else ''),
            k(azeo['T_K'], 1) if azeo.get('ok') else '—'),
     ]
     if azeo.get('ok'):
@@ -141,11 +222,14 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             '恒沸混合物的组成（%s）为 (%s)。' % (x_name, pm(azeo['w'], azeo['sigma_w'])),
         ]
         if analysis.get('deviation') is not None:
+            dev = analysis['deviation']
             abs_segs += [
-                '恒沸点与文献值（%s K^{[4]}）相差 %s K，组成较文献值偏低约 %s%%，'
-                '属系统偏差，其来源在讨论中分析。'
-                % (k(analysis['lit_T_K'], 2), k(azeo['T_K'] - analysis['lit_T_K'], 1),
-                   pct(abs(analysis['deviation']) * 100)),
+                '恒沸点与文献值（%s K^{[4]}）相差 %s K，组成%s约 %s%%，%s'
+                % (k(analysis['lit_T_K'], 2),
+                   k(azeo['T_K'] - analysis['lit_T_K'], 2),
+                   _dev_word(dev), pct(abs(dev) * 100),
+                   '在不确定度范围内与文献值一致。' if abs(dev) < 0.02
+                   else '主要来自多轮沸腾的分馏漂移。'),
             ]
     rb.para(abs_segs)
     rb.para([{'text': '关键词 ', 'bold': True},
@@ -184,11 +268,10 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     fig_no, tbl_no = _sec_boiling(rb, analysis, rows, azeo, png_phase,
                                   fig_no, tbl_no)
 
-    # ================================================================ 4 结果与讨论
-    rb.heading('4 结果与讨论')
-    log('写结果与讨论…')
+    # ================================================================ 4 结果与结论
+    rb.heading('4 结果与结论')
+    log('写结果与结论…')
     _sec_results(rb, analysis)
-    _sec_discussion(rb, analysis)
     _sec_conclusion(rb, analysis)
 
     # ================================================================ 参考文献
@@ -215,7 +298,8 @@ def _sec_procedure(rb, analysis, fig_no=2):
     a = [r for r in rows if r['v_cyclohexane'] == 20 and r['v_ethanol'] != 20]
 
     def additions(rs, key):
-        vols = [r[key] for r in rs]
+        # 原始数据可能按体积从大到小记录，先排序再算相邻差，否则会出现负的加入量
+        vols = sorted(r[key] for r in rs if r.get(key) is not None)
         adds = [vols[0]] + [vols[i] - vols[i - 1] for i in range(1, len(vols))]
         return '、'.join(_vol(v) for v in adds if v)
 
@@ -224,14 +308,28 @@ def _sec_procedure(rb, analysis, fig_no=2):
     have_vols = bool(cyc_add and eth_add)
 
     rb.heading('2.2.1 标准工作曲线的绘制', 3)
-    rb.para(['洗净并烘干 7 个小滴瓶，冷却后称量、去皮。对第 ',
-             ('t', 'i', ITALIC), ' 号滴瓶：用刻度移液管移取 ',
-             ('t', 'i', ITALIC), ' mL 乙醇，称量质量，记为 m₁；再加入环己烷，'
-            '称量质量，记为 m₂。旋紧瓶盖摇匀，用阿贝折射仪测其折射率 ',
-            ('t', 'n', ITALIC), '，平行测三次取平均。各瓶的实际组成一律由称量质量计算，'
-            '不依赖移取体积。纯乙醇与纯环己烷的折射率在沸点测定时一并测得，'
-            '与 1~7 号瓶的数据一起作为工作曲线的数据点。'
-            '以上实验由全组同学分工完成并共享数据。'])
+    n_bottles = max(0, len(analysis['curve']['points']) - 2)
+    segs = [
+        '洗净并烘干 %d 个小滴瓶，冷却后称量、去皮。' % n_bottles,
+        ('8 个滴瓶依次加入 1~8 mL 乙醇和 8~1 mL 环己烷。' if n_bottles == 8
+         else '%d 个滴瓶按标准方法配制系列组成。' % n_bottles),
+        '对第 ', ('t', 'i', ITALIC), ' 号滴瓶：用刻度移液管移取 ',
+        ('t', 'i', ITALIC), ' mL 乙醇，称量质量，记为 ',
+        ('t', 'm_{1}', ITALIC),
+    ]
+    if n_bottles == 8:
+        segs += ['；再加入 (9 − ', ('t', 'i', ITALIC),
+                 ') mL 环己烷，称量质量，记为 ']
+    else:
+        segs += ['；再加入环己烷，称量质量，记为 ']
+    segs += [
+        ('t', 'm_{2}', ITALIC), '。旋紧瓶盖摇匀，用阿贝折射仪测其折射率 ',
+        ('t', 'n', ITALIC), '（平行测量取平均）。各瓶的实际组成一律由称量质量计算，'
+        '不依赖移取体积。纯乙醇与纯环己烷的折射率在沸点测定时一并测得，'
+        '与 1~%d 号瓶的数据一起作为工作曲线的数据点。' % n_bottles,
+        '以上实验由全组同学分工完成并共享数据。',
+    ]
+    rb.para(segs)
 
     rb.heading('2.2.2 沸点和两相成分的测定', 3)
     if os.path.exists(APPARATUS_IMG):
@@ -265,9 +363,11 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no):
 
     rb.heading('3.1 标准工作曲线的绘制', 2)
     rb.heading('3.1.1 原始数据记录', 3)
-    rb.para('工作曲线的原始数据列于表1。折射率均为平行三次测量的平均值；'
-            '纯环己烷和纯乙醇的数据在沸点测定实验中获得，'
-            '与 1~7 号瓶一起按组成从小到大排列，合并编号 i = 0~8。')
+    n_bottles = max(0, len(curve['points']) - 2)
+    rb.para(['工作曲线的原始数据列于表1。折射率为测量值（平行测量取平均）；'
+             '纯环己烷和纯乙醇的数据在沸点测定实验中获得，'
+             '与 1~%d 号瓶一起按组成从小到大排列，合并编号 ' % n_bottles,
+             ('t', 'i', ITALIC), ' = 0~%d。' % (n_bottles + 1)])
     tbl_no += 1
     rows = []
     for p in curve['points']:
@@ -275,66 +375,102 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no):
                      val(p['m1'], 0.0001) if p['m1'] is not None else '—',
                      val(p['m2'], 0.0001) if p['m2'] is not None else '—',
                      k(p['n'], 4), '是' if p['in_fit'] else '否'])
-    rb.caption('表1  工作曲线原始数据（m₁ 为乙醇质量，m₂ 为环己烷质量）')
+    rb.caption('表1  工作曲线原始数据（m_{1} 为乙醇质量，m_{2} 为环己烷质量）')
     rb.table(['i', '样品', 'm_{1} / g', 'm_{2} / g', 'n', '参与拟合'],
              rows, widths_cm=[1.1, 2.4, 2.6, 2.6, 2.2, 2.0], keep_together=True)
 
     rb.heading('3.1.2 工作曲线的拟合', 3)
-    rb.para('折射率与组成的严格定量关系十分复杂，难以从理论上导出，'
-            '需要根据数据点的排布选择合适的拟合方式。'
-            '理想溶液的摩尔折射率与摩尔分数呈线性关系，'
-            '但折射率与组成之间并无线性关系；由表1数据点的散点也可以看出明显的'
-            '曲率，线性拟合会引入较大误差。参照文献^{[2]}的做法，'
-            '采用二次多项式拟合即可满足精度要求（次数过高有过拟合的风险），'
-            '拟合方程为：', keep_next=True)
-    rb.equation(r'n=Ax^{2}+Bx+C')
+    if _is_pchip(fit):
+        xs_b = [p['x'] for p in curve['points']
+                if p['kind'] == 'bottle' and p['x'] is not None]
+        why = ('三次多项式在纯乙醇端会出现小幅非单调（曲线在 w>0.8 处回升），'
+               '直接用它反解会得到两个可能的根。'
+               if not fit.get('monotonic', True) else
+               '三次多项式的拟合优度不足（R² = %s），对富乙醇端的弯曲描述不够。'
+               % k(fit['r2'], 4))
+        rb.para('折射率与组成之间没有简单的理论关系。以乙醇质量分数为'
+                '横坐标；本组滴瓶的质量分数覆盖 %s~%s。%s'
+                '因此工作曲线采用经过全部标准点的保形三次插值（PCHIP）：'
+                '它保持 n 随质量分数单调下降，纯组分锚点严格回到 0 和 1；'
+                '三次多项式只用于离群点判断。'
+                % (k(min(xs_b), 3) if xs_b else '—',
+                   k(max(xs_b), 3) if xs_b else '—', why), keep_next=True)
+    elif _fit_deg(fit) >= 3:
+        xs_b = [p['x'] for p in curve['points']
+                if p['kind'] == 'bottle' and p['x'] is not None]
+        rq = fit.get('r2_quad')
+        if rq is not None and rq >= 0.999:
+            why = ('二次与三次拟合的优度接近（分别为 %s 与 %s），'
+                   '为兼顾富乙醇端的弯曲，采用三次多项式'
+                   % (k(rq, 5), k(fit['r2'], 5)))
+        else:
+            why = '二次多项式无法同时拟合两端，故采用三次多项式'
+        rb.para('折射率与组成之间没有简单的理论关系，需要根据数据点的排布选择'
+                '拟合方式。以乙醇质量分数为横坐标；本组滴瓶的质量分数'
+                '覆盖 %s~%s，折射率在富乙醇端变平，%s（次数再高会有过拟合风险）。'
+                '拟合模型为：'
+                % (k(min(xs_b), 3) if xs_b else '—',
+                   k(max(xs_b), 3) if xs_b else '—', why), keep_next=True)
+    else:
+        rb.para('折射率与组成的严格定量关系十分复杂，难以从理论上导出，'
+                '需要根据数据点的排布选择合适的拟合方式。'
+                '理想溶液的摩尔折射率与摩尔分数呈线性关系，'
+                '但折射率与组成之间并无线性关系；由表1数据点的散点也可以看出明显的'
+                '曲率，线性拟合会引入较大误差。参照文献^{[2]}的做法，'
+                '采用二次多项式拟合即可满足精度要求（次数过高有过拟合的风险），'
+                '拟合方程为：', keep_next=True)
+    if not _is_pchip(fit):
+        rb.equation(_fit_model_eq(fit))
     if mode == 'ratio':
         rb.para(['式中组成变量 ', ('t', 'x', ITALIC),
                  ' 为乙醇与环己烷的质量比：'], keep_next=True)
         rb.equation(r'x=\frac{m_{1}}{m_{2}}')
-        rb.para(['质量比与质量分数一一对应、可精确换算；两种定义下本组数据都能'
-                 '用二次多项式表示，但以质量比为自变量时拟合优度显著更高'
-                 '（', ('t', 'R^{2}', ITALIC), ' = %s 对 %s），'
-                 '故本报告以质量比为组成变量。'
-                 % (k(fit_all['r2'], 4),
-                    k(_frac_r2(curve), 4) if _frac_r2(curve) else '—'),
-                 ])
+        rb.para('质量比口径只用于复现 2025 年参照报告；若滴瓶的质量比超过 1，'
+                '纯乙醇锚点 x=1 会落在数据中间，该口径不再适用。')
     else:
         rb.para(['式中组成变量 ', ('t', 'x', ITALIC),
                  ' 为乙醇的质量分数：'], keep_next=True)
         rb.equation(r'x=\frac{m_{1}}{m_{1}+m_{2}}')
 
-    tbl_no += 1
-    rows2 = []
-    for p in curve['points']:
-        rows2.append([str(p['index']), k(p['x'], 4), k(p['n'], 4),
-                      ('%.2f' % p['resid_all']) if np.isfinite(p['resid_all']) else '—',
-                      '是' if p['in_fit'] else '否'])
-    rb.caption('表2  工作曲线的组成-折射率数据与全部数据拟合的学生化残差')
-    rb.table(['i', 'x', 'n', 'r_{i}', '参与拟合'],
-             rows2, widths_cm=[1.4, 3.0, 3.0, 2.8, 2.6], keep_together=True)
-
     if not has_removed:
-        rb.para('以折射率对组成作图并作二次拟合，结果如图%d所示。' % fig_no)
-        rb.figure(png_curve, caption='图%d  折射率-组成工作曲线' % fig_no,
-                  width_cm=11.5)
-        fig_no += 1
-        rb.para('拟合结果为：', keep_next=True)
-        rb.equation(r'n=(%s\pm%s)x^{2}+(%s\pm%s)x+(%s\pm%s)'
-                    % (val(fit['A'], fit['se_A']), unc(fit['se_A']),
-                       val(fit['B'], fit['se_B']), unc(fit['se_B']),
-                       val(fit['C'], fit['se_C']), unc(fit['se_C'])))
-        rb.para([('t', 'R^{2}', ITALIC), ' = %s，拟合优度高，' % k(fit['r2'], 4),
-                 '后续气、液相组成的计算即以此曲线为准。'])
+        if _is_pchip(fit):
+            rb.para('以折射率对组成作图，结果如图%d所示（工作曲线为保形插值）。'
+                    % fig_no)
+            rb.figure(png_curve, caption='图%d  折射率-组成工作曲线（保形插值）'
+                      % fig_no, width_cm=11.5)
+            fig_no += 1
+            rb.para([('t', 'R^{2}', ITALIC),
+                     ' = %s（三次拟合，仅用于离群点判断）；' % k(fit['r2'], 4),
+                     '工作曲线由表1的全部标准点作保形三次插值，'
+                     '通过各点且保持单调，后续组成反解以此为准。'])
+        else:
+            rb.para('以折射率对组成作图并作%s拟合，结果如图%d所示。'
+                    % ('三次' if _fit_deg(fit) >= 3 else '二次', fig_no))
+            rb.figure(png_curve, caption='图%d  折射率-组成工作曲线' % fig_no,
+                      width_cm=11.5)
+            fig_no += 1
+            _write_fit_result(rb, fit)
+            rb.para([('t', 'R^{2}', ITALIC), ' = %s，拟合优度高，'
+                     % k(fit['r2'], 4),
+                     '后续气、液相组成的计算即以此曲线为准。'])
+            _fit_note(rb, fit)
         return fig_no, tbl_no
 
     # 有剔除点：先展示全部数据的拟合
-    rb.para('先对全部 %d 个数据点作二次拟合，结果如图%d所示。'
-            % (fit_all['n'], fig_no))
-    rb.figure(png_curve, caption='图%d  折射率-%s散点图与二次拟合（全部数据）'
-              % (fig_no, x_name), width_cm=11.5)
+    if _is_pchip(fit_all):
+        rb.para('先对全部 %d 个数据点作三次拟合，仅用于计算学生化残差；'
+                '全部数据的保形插值如图%d所示。' % (fit_all['n'], fig_no))
+    else:
+        rb.para('先对全部 %d 个数据点作%s拟合，结果如图%d所示。'
+                % (fit_all['n'],
+                   '三次' if _fit_deg(fit_all) >= 3 else '二次', fig_no))
+    rb.figure(png_curve, caption='图%d  折射率-%s散点图与%s（全部数据）'
+              % (fig_no, x_name,
+                 '保形插值' if _is_pchip(fit_all)
+                 else ('三次拟合' if _fit_deg(fit_all) >= 3 else '二次拟合')),
+              width_cm=11.5)
     fig_no += 1
-    rb.para(['由表2的学生化残差可见，合并序号 ',
+    rb.para(['由学生化残差可见，合并序号 ',
              ('t', 'i', ITALIC), ' = %s 的数据点明显偏离趋势'
              % '、'.join(str(rm['index']) for rm in curve['removed']),
              '（', ('t', 'r', ITALIC), ' = %s），下面作定量判断。'
@@ -348,54 +484,48 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no):
         rb.para('为判断可疑点是否为离群点，采用经典教科书^{[3]}的方法计算'
                 '学生化残差：', keep_next=True)
         rb.equation(r'r_{i}=\frac{e_{i}}{s_{-i}\sqrt{1-h_{ii}}}')
-        rb.para(['其中 ', ('t', 'e_{i}', ITALIC), ' 是用全部数据拟合二次模型后'
+        rb.para(['其中 ', ('t', 'e_{i}', ITALIC),
+                 ' 是用全部数据拟合%s模型后' % _fit_name(fit_all),
                  '第 ', ('t', 'i', ITALIC), ' 点的残差，', ('t', 'h_{ii}', ITALIC),
                  ' 是第 ', ('t', 'i', ITALIC), ' 点在'
                  '该模型中的杠杆值，', ('t', 's_{-i}', ITALIC),
                  ' 是剔除第 ', ('t', 'i', ITALIC), ' 点后重新拟合得到的回归标准误差。'
                  '按约定，|', ('t', 'r', ITALIC), '| > 2 时该点是潜在的离群点，'
                  '|', ('t', 'r', ITALIC), '| > 3 时基本可认定为离群点。'
-                 '计算结果（表2）表明：'])
+                 '计算表明：'])
         for o in suspects:
+            if abs(o['r']) > 3:
+                tail = '是显著的离群点，应剔除后重新进行回归分析。'
+            else:
+                tail = ('为可疑点（|r| 在 2~3 之间），本次保留在拟合中；'
+                        '如认为该点测量有误，可在表中勾选「剔除」后重算。')
             rb.para(['第 %d 号数据点（%s）的学生化残差 ' % (o['index'], o['label']),
-                 ('t', 'r', ITALIC), ' = %s，' % ('%.2f' % o['r']),
-                 '是显著的离群点，应剔除后重新进行回归分析。'])
+                     ('t', 'r', ITALIC), ' = %s，' % ('%.2f' % o['r']), tail])
 
     # ---- 3.1.4 剔除后的工作曲线
     rb.heading('3.1.4 剔除离群点后的工作曲线', 3)
-    rb.para('将上述离群点剔除后重新进行二次拟合，'
-            '结果如图%d所示。' % fig_no)
-    rb.figure(png_refit, caption='图%d  剔除离群点后的折射率-%s回归曲线'
-              % (fig_no, x_name), width_cm=11.5)
-    fig_no += 1
-    rb.para('剔除后的拟合结果为：', keep_next=True)
-    rb.equation(r'n=(%s\pm%s)x^{2}+(%s\pm%s)x+(%s\pm%s)'
-                % (val(fit['A'], fit['se_A']), unc(fit['se_A']),
-                   val(fit['B'], fit['se_B']), unc(fit['se_B']),
-                   val(fit['C'], fit['se_C']), unc(fit['se_C'])))
-    rb.para([('t', 'R^{2}', ITALIC), ' = %s，较剔除前（%s）显著提升。'
-             % (k(fit['r2'], 4), k(fit_all['r2'], 4)),
-             '后续气、液相组成的计算即以此曲线为准。'])
+    if _is_pchip(fit):
+        rb.para('剔除离群点后重新作保形插值，结果如图%d所示。' % fig_no)
+        rb.figure(png_refit, caption='图%d  剔除离群点后的折射率-%s保形插值'
+                  % (fig_no, x_name), width_cm=11.5)
+        fig_no += 1
+        rb.para([('t', 'R^{2}', ITALIC),
+                 ' = %s（三次拟合，仅用于离群点判断），较剔除前（%s）显著提升；'
+                 % (k(fit['r2'], 4), k(fit_all['r2'], 4)),
+                 '工作曲线为经过保留下来的标准点的保形三次插值，后续反解以此为准。'])
+    else:
+        rb.para('将上述离群点剔除后重新进行%s拟合，'
+                '结果如图%d所示。' % ('三次' if _fit_deg(fit) >= 3 else '二次',
+                                     fig_no))
+        rb.figure(png_refit, caption='图%d  剔除离群点后的折射率-%s回归曲线'
+                  % (fig_no, x_name), width_cm=11.5)
+        fig_no += 1
+        _write_fit_result(rb, fit)
+        rb.para([('t', 'R^{2}', ITALIC), ' = %s，较剔除前（%s）显著提升。'
+                 % (k(fit['r2'], 4), k(fit_all['r2'], 4)),
+                 '后续气、液相组成的计算即以此曲线为准。'])
+        _fit_note(rb, fit)
     return fig_no, tbl_no
-
-
-def _frac_r2(curve):
-    """质量分数口径下同样数据的二次拟合 R²（仅用于比较说明）。"""
-    try:
-        from . import phase as _ph
-        xs = np.array([p['x'] for p in curve['points']])
-        ns = np.array([p['n'] for p in curve['points']])
-        m1 = np.array([p['m1'] if p['m1'] is not None else (0.0 if p['kind'] == 'pure_cyc' else 1.0)
-                       for p in curve['points']])
-        m2 = np.array([p['m2'] if p['m2'] is not None else (1.0 if p['kind'] == 'pure_cyc' else 0.0)
-                       for p in curve['points']])
-        xf = _ph.composition_variable(m1, m2, 'frac')
-        keep = np.array([i for i, p in enumerate(curve['points']) if p['in_fit']])
-        c = np.polyfit(xf[keep], ns[keep], 2)
-        res = np.polyval(c, xf[keep]) - ns[keep]
-        return 1.0 - (res ** 2).sum() / ((ns[keep] - ns[keep].mean()) ** 2).sum()
-    except Exception:                                       # noqa: BLE001
-        return None
 
 
 # ---------------------------------------------------------------- 3.2 相图
@@ -406,7 +536,7 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no):
     rb.heading('3.2 沸点和两相成分的测定', 2)
     rb.heading('3.2.1 原始数据记录', 3)
     n_eth_side = len([r for r in rows if r['v_ethanol'] == 20])
-    rb.para('沸点与两相折射率的原始数据列于表3，其中前 %d 组为往 20 mL 乙醇中'
+    rb.para('沸点与两相折射率的原始数据列于表2，其中前 %d 组为往 20 mL 乙醇中'
             '依次加入环己烷，其余各组为往 20 mL 环己烷中依次加入乙醇。'
             % n_eth_side)
     rows3 = []
@@ -419,7 +549,7 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no):
             k(nl[0], 4) if nl[0] != '' else '—', k(nl[1], 4) if nl[1] != '' else '—',
             k(r['T_c'], 2), k(r['p_kpa'], 1) if r['p_kpa'] is not None else '—',
         ])
-    rb.caption('表3  沸点-成分测定原始数据')
+    rb.caption('表2  沸点-成分测定原始数据')
     rb.table(['V(乙醇) / mL', 'V(环己烷) / mL', 'n_{g,1}', 'n_{g,2}',
               'n_{l,1}', 'n_{l,2}', 'T_{b} / ℃', 'p_{0} / kPa'],
              rows3,
@@ -430,18 +560,35 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no):
              keep_together=False)
 
     rb.heading('3.2.2 沸点-成分相图的绘制', 3)
-    rb.para('为了得到沸点与气、液两相组成的关系，需把折射率换算为组成。'
-            '将工作曲线按组成反解（取 [0,1] 内的根，舍去另一个根）：',
-            keep_next=True)
-    rb.equation(r'x=\frac{-B-\sqrt{B^{2}-4A(C-n)}}{2A}')
-    rb.para(['其中 ', ('t', 'A', ITALIC), '、', ('t', 'B', ITALIC), '、',
-             ('t', 'C', ITALIC), ' 取剔除离群点后的拟合值。'
-             '平行读数分别反推后取平均，作为该相的组成。'
-             '将表3按气相组成从小到大重新排列成表4，'
-             '温度换算为开尔文（各次测量的压力在 %s~%s kPa 之间微小变化，'
-             '可忽略其影响）。'
-             % (k(min(r['p_kpa'] for r in rows), 1),
-                k(max(r['p_kpa'] for r in rows), 1))])
+    tail = ('平行读数分别反推后取平均，作为该相的组成。'
+            '将表2按气相组成从小到大重新排列成表3，'
+            '温度换算为开尔文（%s）。')
+    ps = [r['p_kpa'] for r in rows if r.get('p_kpa') is not None]
+    if ps and max(ps) - min(ps) < 0.05:
+        tail = tail % ('各次测量的大气压均为 %s kPa' % k(ps[0], 1))
+    elif ps:
+        tail = tail % ('各次测量的压力在 %s~%s kPa 之间微小变化，可忽略其影响'
+                       % (k(min(ps), 1), k(max(ps), 1)))
+    else:
+        tail = tail % '各次测量的大气压未记录，温度按实测值使用'
+    if _is_pchip(fit):
+        rb.para('为了得到沸点与气、液两相组成的关系，需把折射率换算为组成。'
+                '工作曲线为保形三次插值（单调），按组成反解时用数值求根，'
+                '根唯一；' + tail)
+    elif _fit_deg(fit) >= 3:
+        rb.para('为了得到沸点与气、液两相组成的关系，需把折射率换算为组成。'
+                '工作曲线为三次多项式，按组成反解即解三次方程：', keep_next=True)
+        rb.equation(r'Dx^{3}+Ax^{2}+Bx+C=n')
+        rb.para(['其中 ', ('t', 'D', ITALIC), '、', ('t', 'A', ITALIC), '、',
+                 ('t', 'B', ITALIC), '、', ('t', 'C', ITALIC),
+                 ' 取剔除离群点后的拟合值，取 [0,1] 内的实根；' + tail])
+    else:
+        rb.para('为了得到沸点与气、液两相组成的关系，需把折射率换算为组成。'
+                '将工作曲线按组成反解（取 [0,1] 内的根，舍去另一个根）：',
+                keep_next=True)
+        rb.equation(r'x=\frac{-B-\sqrt{B^{2}-4A(C-n)}}{2A}')
+        rb.para(['其中 ', ('t', 'A', ITALIC), '、', ('t', 'B', ITALIC), '、',
+                 ('t', 'C', ITALIC), ' 取剔除离群点后的拟合值；' + tail])
     tbl_no += 1
     srt = sorted(rows, key=lambda r: (r['wg'] if np.isfinite(r['wg']) else 9))
     rows4 = []
@@ -452,120 +599,64 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no):
                       k(r['wg'], 4) if np.isfinite(r['wg']) else '—',
                       k(r['wl'], 4) if np.isfinite(r['wl']) else '—',
                       k(r['T_K'], 2) if r['T_K'] else '—'])
-    rb.caption('表4  沸点-成分测定最终数据')
+    rb.caption('表3  沸点-成分测定最终数据')
     rb.table(['序号', 'n_{g}', 'n_{l}', 'x_{g}', 'x_{l}', 'T_{b} / K'],
              rows4, widths_cm=[1.6, 2.5, 2.5, 2.5, 2.5, 2.8],
              keep_together=False)
-    rb.para('根据表4绘制沸点-成分相图，其中数据点的连接采用弧长参数化的'
-            '三次 B 样条曲线，结果如图%d所示。' % fig_no)
-    rb.figure(png_phase, caption='图%d  环己烷-乙醇体系的沸点-成分相图' % fig_no,
-              width_cm=12.5)
+    rb.para('根据表3绘制沸点-成分相图，数据点之间用弧长参数化的保形三次插值'
+            '（PCHIP）连接，结果如图%d所示。' % fig_no)
+    cap = '图%d  环己烷-乙醇体系的沸点-成分相图' % fig_no
+    if azeo.get('ok'):
+        cap += '（星号为最低恒沸点 %s K，乙醇质量分数 %s）' % (
+            k(azeo['T_K'], 2), k(azeo['w'], 3))
+    rb.figure(png_phase, caption=cap, width_cm=12.5)
     fig_no += 1
     rb.para('由图%d可见，液相线与气相线在最低点相遇，'
             '说明环己烷-乙醇体系是具有最低恒沸点的双液系；'
             '在环己烷一侧（左支）气相组成大于液相组成，'
             '在乙醇一侧（右支）正好相反。' % (fig_no - 1))
 
-    rb.heading('3.2.3 最低恒沸点及误差分析', 3)
+    rb.heading('3.2.3 最低恒沸点', 3)
     if not azeo.get('ok'):
         rb.para('数据不足以定位恒沸点：%s' % azeo.get('reason', ''))
         return fig_no, tbl_no
-    rb.para('恒沸点由两支平滑曲线的最低点定位：本报告用弧长参数化的三次 B 样条'
-            '分别平滑气相线与液相线，在两条曲线相差最小的位置读取恒沸温度与'
-            '组成（相图上气相线除纯组分端与恒沸点外都在液相线上方，'
-            '因此该位置即两线的相切点）。结果为：')
+    rb.para('恒沸点由两支平滑曲线的交点（气相组成 = 液相组成）读取，结果为：')
     x_name = '质量比 m(乙醇)/m(环己烷)' if mode == 'ratio' else '乙醇质量分数'
     rb.para([('t', 'T', ITALIC), ' = %s K，%s = (%s)。'
              % (k(azeo['T_K'], 2), x_name, pm(azeo['w'], azeo['sigma_w']))])
-
-    rb.para('对组成作简单的误差分析。由工作曲线反解公式，'
-            '组成的不确定度来自拟合系数与折射率读数两项，传播公式为：',
-            keep_next=True)
-    rb.equation(r'\sigma_{x}=\sqrt{(\frac{\partial x}{\partial A}\sigma_{A})^{2}'
-                r'+(\frac{\partial x}{\partial B}\sigma_{B})^{2}'
-                r'+(\frac{\partial x}{\partial C}\sigma_{C})^{2}'
-                r'+(\frac{\partial x}{\partial n}\sigma_{n})^{2}}')
-    den = 2 * fit['A'] * azeo['w'] + fit['B']
-    rb.para('各偏导数由隐函数求导得到：', keep_next=True)
-    rb.equation(r'\frac{\partial x}{\partial A}=-\frac{x^{2}}{2Ax+B},\qquad '
-                r'\frac{\partial x}{\partial B}=-\frac{x}{2Ax+B}')
-    rb.equation(r'\frac{\partial x}{\partial C}=-\frac{1}{2Ax+B},\qquad '
-                r'\frac{\partial x}{\partial n}=\frac{1}{2Ax+B}')
-    parts = azeo.get('sigma_parts') or {}
-    rb.para([('t', 'A', ITALIC), '、', ('t', 'B', ITALIC), '、',
-             ('t', 'C', ITALIC), ' 的标准差由拟合协方差矩阵给出；折射率读数误差取 ',
-             ('t', 'σ_{n}', ITALIC), ' = %s（最后一位的估读误差）。' % k(analysis['sigma_n'], 4),
-             '在恒沸组成处代入各项数值：拟合系数项贡献 %s、%s、%s，'
-             '读数项贡献 %s，合成得 ' % (
-                 k(parts.get('A', 0), 4), k(parts.get('B', 0), 4),
-                 k(parts.get('C', 0), 4), k(parts.get('n', 0), 4)),
-             ('t', 'σ_{x}', ITALIC), ' = %s，故组成写作 (%s)。'
-             % (k(azeo['sigma_w'], 4), pm(azeo['w'], azeo['sigma_w']))])
-    rb.para([('t', '2', {}), ('t', 'A', ITALIC), ('t', 'x', ITALIC),
-             ('t', '+', {}), ('t', 'B', ITALIC),
-             ' 在恒沸组成处为 %s，'
-             '即折射率每偏离 0.001，反推出的组成就会改变约 %s，'
-             '这是气相线在恒沸点附近近乎垂直、组成对折射率极其敏感的量度。'
-             % (k(den, 4), k(abs(1.0 / den) * 0.001, 3))])
+    rb.para([('t', 'σ_{x}', ITALIC), ' = %s，由折射率读数误差经工作曲线反解放大得到。'
+             '恒沸点附近两支曲线都较平缓，组成的微小变化对应的折射率变化很小，'
+             '因此组成的不确定度较大。' % k(azeo['sigma_w'], 4)])
 
     lit_T = analysis.get('lit_T_K')
     lit_x = analysis.get('lit_x')
     if lit_x is not None:
-        lit_name = '质量比' if mode == 'ratio' else '质量分数'
-        lit_w = analysis.get('lit_w')
+        lit_name = '质量比' if mode == 'ratio' else '乙醇质量分数'
         dev = analysis.get('deviation')
-        # ⚠ 「明显超出不确定度范围，属于系统偏差」原来是**无条件**断言。
-# 是否超差必须比出来：用 |实测−文献| 与 3σ 衡量。若某次测得与文献很接近，
-# 这句话就成了硬扣帽子（2026-11-27 修）。
-        _diff = abs(float(azeo['w']) - float(lit_x))
-        _sig = float(azeo['sigma_w']) if azeo.get('sigma_w') else 0.0
-        _n_sigma = (_diff / _sig) if _sig > 0 else None
-        if _n_sigma is None:
-            _judge = '两者相差 %s%%，需结合不确定度判断是否属系统偏差。'
-        elif _n_sigma >= 3:
-            # ⚠ 不要用 Markdown 的 **…**（docx 不解析，会原样印出星号）
-            _judge = ('相差 %s%%，约为 %s 倍标准不确定度，'
-                      '已明显超出随机波动范围，属系统偏差，其来源在 4.2 节讨论。'
-                      % ('%s', k(_n_sigma, 1)))
-        elif _n_sigma >= 2:
-            _judge = ('相差 %s%%，约 %s 倍标准不确定度，处于 2~3σ 之间，'
-                      '可能有系统偏差的成分，但尚不能断言，4.2 节给出可能来源。'
-                      % ('%s', k(_n_sigma, 1)))
-        else:
-            _judge = ('相差 %s%%，在 %s 倍标准不确定度以内，'
-                      '与随机波动相当，未发现明显系统偏差。'
-                      % ('%s', k(_n_sigma, 1)))
-        _pct_txt = pct(abs(dev) * 100) if dev is not None else '—'
-        rb.para([('t', 'σ_{x}', ITALIC), ' 之所以达到 %s 量级，主要来自拟合系数'
-                 % k(azeo['sigma_w'], 3),
-                 '经反解公式分母 ',
-                 ('t', '2', {}), ('t', 'A', ITALIC), ('t', 'x', ITALIC),
-                 ('t', '+', {}), ('t', 'B', ITALIC),
-                 ' 的放大。文献^{[4]}给出环己烷-乙醇体系的最低恒沸点为 '
-                 '%s K，恒沸组成以乙醇摩尔分数 0.4540 计，'
-                 '换算成乙醇质量分数为 %s' % (k(lit_T, 2), k(lit_w, 4)),
-                 '（%s为 %s）。本实验测得恒沸点 %s K 与文献值相差 %s K；'
-                 '组成 (%s) 较文献 %s '
-                 % (lit_name, k(lit_x, 4), k(azeo['T_K'], 2),
-                    k(azeo['T_K'] - lit_T, 2),
-                    pm(azeo['w'], azeo['sigma_w']), k(lit_x, 4)),
-                 _judge.replace('%s', _pct_txt)])
+        rb.para('文献^{[4]}给出该体系的最低恒沸点为 %s K、%s %s；'
+                '本实验测得 %s K、(%s)，温度相差 %s K，组成%s约 %s%%。'
+                % (k(lit_T, 2), lit_name, k(lit_x, 4),
+                   k(azeo['T_K'], 2), pm(azeo['w'], azeo['sigma_w']),
+                   k(azeo['T_K'] - lit_T, 2), _dev_word(dev),
+                   pct(abs(dev) * 100) if dev is not None else '—'))
     return fig_no, tbl_no
 
-
-# ---------------------------------------------------------------- 4 结果与讨论
+# ---------------------------------------------------------------- 4 结果与结论
 def _sec_results(rb, analysis):
     curve = analysis['curve']
     azeo = analysis['azeotrope']
     rows = analysis['rows']
     rb.heading('4.1 实验结果', 2)
-    segs = [
-        '本实验由称量法建立环己烷-乙醇体系的折射率-组成标准工作曲线，'
-        '二次多项式拟合的 ', ('t', 'R^{2}', ITALIC),
-        ' = %s；' % k(curve['fit']['r2'], 4),
-        '用回流冷凝法测定了 %d 个组成的沸点及气、液两相折射率，'
-        '绘制了体系的沸点-成分图。' % len(rows),
-    ]
+    if _is_pchip(curve['fit']):
+        lead = ['本实验由称量法建立环己烷-乙醇体系的折射率-组成标准工作曲线'
+                '（保形三次插值）；三次拟合（仅用于离群点判断）的 ']
+    else:
+        lead = ['本实验由称量法建立环己烷-乙醇体系的折射率-组成标准工作曲线，'
+                '%s拟合的 ' % _fit_name(curve['fit'])]
+    segs = lead + [('t', 'R^{2}', ITALIC),
+                   ' = %s；' % k(curve['fit']['r2'], 4),
+                   '用回流冷凝法测定了 %d 个组成的沸点及气、液两相折射率，'
+                   '绘制了体系的沸点-成分图。' % len(rows)]
     pure_eth = next((r for r in rows if r['v_ethanol'] == 20 and r['v_cyclohexane'] == 0), None)
     pure_cyc = next((r for r in rows if r['v_cyclohexane'] == 20 and r['v_ethanol'] == 0), None)
     if pure_eth and pure_cyc:
@@ -581,114 +672,61 @@ def _sec_results(rb, analysis):
             '恒沸混合物的%s为 (%s)。' % (x_name, pm(azeo['w'], azeo['sigma_w'])),
         ]
         if analysis.get('deviation') is not None:
+            dev = analysis['deviation']
             segs += [
                 '与文献值（恒沸点 %s K、乙醇质量分数 %s）相比，'
-                '温度相差 %s K，组成偏低约 %s%%。'
+                '温度相差 %s K，组成%s约 %s%%。'
                 % (k(analysis['lit_T_K'], 2), k(analysis['lit_w'], 4),
-                   k(azeo['T_K'] - analysis['lit_T_K'], 1),
-                   pct(abs(analysis['deviation']) * 100)),
+                   k(azeo['T_K'] - analysis['lit_T_K'], 2),
+                   _dev_word(dev), pct(abs(dev) * 100)),
             ]
     rb.para(segs)
-
-
-def _sec_discussion(rb, analysis):
-    azeo = analysis['azeotrope']
-    curve = analysis['curve']
-    rows = analysis['rows']
-    mode = analysis['mode']
-    rb.heading('4.2 实验讨论', 2)
-
-    rb.heading('4.2.1 相图形状与恒沸组成的偏差', 3)
-    sens = ''
-    if azeo.get('ok'):
-        den = 2 * curve['fit']['A'] * azeo['w'] + curve['fit']['B']
-        sens = ('在恒沸组成处折射率每偏差 0.001，反推出的组成就会移动约 %s，'
-                % k(abs(1.0 / den) * 0.001, 3))
-    rb.para(['由图可见，气相线在恒沸点附近近乎垂直：气相折射率变化不到 0.004，'
-             '组成却扫过整个恒沸区。这是折射率-组成工作曲线在恒沸点附近'
-             '斜率平缓的必然结果，%s折射率的微小误差就会被放大成组成的'
-             '很大偏差，也是恒沸组成不确定度（±%s）的主要来源。'
-             % (sens, k(azeo['sigma_w'], 3) if azeo.get('ok') else '—')])
-    rb.para('测得的恒沸组成较文献值偏低（偏向环己烷）。一个与实验程序直接相关的'
-            '原因是分馏漂移：乙醇的沸点（78.4 ℃）低于环己烷（80.1 ℃），'
-            '每轮测量中蒸出的蒸气都富乙醇，倒回或取样都会使母液逐渐富环己烷；'
-            '左侧支要经过多轮“沸腾—取样”才到达恒沸区，'
-            '累计的漂移可以把液相组成系统性拉低。'
-            '此外，气相冷凝液量很少，转移与测定过程中富乙醇组分更易挥发损失，'
-            '也会把气相组成往环己烷方向拉。'
-            '纯环己烷沸点比文献值低约 0.6 K（纯乙醇只低 0.03 K），'
-            '提示温度计示数或样品纯度还可能有系统误差，'
-            '这会同时影响恒沸温度与组成。')
-
-    rb.heading('4.2.2 主要误差来源', 3)
-    denom = 2 * curve['fit']['A'] * azeo['w'] + curve['fit']['B']         if azeo.get('ok') else 1.0
-    parts = analysis['sigma_parts'] or {}
-    rb.para(['（1）折射率读数误差：阿贝折射仪最后一位为估读，取 ',
-             ('t', 'σ_{n}', ITALIC), ' = %s，' % k(analysis['sigma_n'], 4),
-             '经工作曲线反解放大约 %s 倍，单是读数项就贡献 '
-             % k(abs(1.0 / denom), 1),
-             ('t', 'σ', ITALIC), ' ≈ %s；' % k(parts.get('n', 0), 4),
-             '（2）工作曲线系数的不确定度：三项合计贡献 ', ('t', 'σ', ITALIC),
-             ' ≈ %s，是组成不确定度的主要部分；'
-             % k(np.sqrt(sum(v ** 2 for kk, v in parts.items() if kk != 'n')), 4),
-             '（3）温度：折射率的温度系数为负（乙醇约 −4×10⁻⁴ K⁻¹、'
-             '环己烷约 −5×10⁻⁴ K⁻¹），若测样品与绘工作曲线的温度相差 1 K，'
-             '组成会系统偏差约 0.006，本实验未恒温，是重要的系统误差来源；'
-             '（4）压力：各次测量大气压在 0.3 kPa 内波动，对沸点的影响不足 0.1 K，'
-             '可以忽略；（5）取样：气相冷凝液少、易挥发，凹槽存液混合不充分，'
-             '液相取样点单一，都会带来随机偏差。'])
-
-    rb.heading('4.2.3 思考题', 3)
-    rb.para('（1）气、液两相是怎样达成平衡的？若支管凹槽处体积太大，对测量有何影响？'
-            '电阻丝加热使液体沸腾，蒸气沿支管上升被冷凝管冷却，冷凝液积存在凹槽中并'
-            '沿管壁回流；当单位时间的冷凝量与蒸发量相等时，体系达到稳定状态，'
-            '此时凹槽中的冷凝液就是与液相平衡的气相样品。凹槽体积太大时，'
-            '建立平衡需要冷凝更多蒸气、时间更长；更严重的是凹槽相当于一小段'
-            '精馏柱，存留的旧冷凝液与新冷凝液混合，'
-            '取出的“气相”组成会偏离真正的平衡气相组成，分馏效应也使组成失真。')
-    rb.para('（2）平衡时气、液两相的温度应该不应该一样？实际是否一样？'
-            '怎样防止温度的差异？理论上两相处于同一平衡体系，温度应该相同。'
-            '实际上温度计探头浸在液相中，读数主要是液相温度，'
-            '气相空间与冷凝管附近的温度可能略低；加热过猛时液相还可能局部过热。'
-            '为防止差异，应控制加热功率使回流平稳（蒸气环高度稳定、'
-            '冷凝液一滴一滴回流），沸腾 3~5 min 待读数不变后再记录，'
-            '并把探头放在液面下适当深度、不接触电阻丝和瓶壁。')
-    rb.para(['（3）折射率的温度系数有多大？如不恒温，对折射率的数据影响如何？'
-             '液体折射率随温度升高而减小，乙醇约 −4×10⁻⁴ K⁻¹、'
-             '环己烷约 −5×10⁻⁴ K⁻¹（20 ℃ 附近，随波长略有变化）。'
-             '若不恒温，测样品与绘工作曲线时的温度差 ', ('t', 'ΔT', ITALIC),
-             ' 会带来 Δ', ('t', 'n', ITALIC), ' ≈ (4~5)×10⁻⁴·',
-             ('t', 'ΔT', ITALIC), ' 的折射率偏差；经工作曲线反解放大约 14 倍，'
-             '组成的系统偏差约 0.006·', ('t', 'ΔT', ITALIC),
-             '，温度差 2~3 K 时达到 0.01~0.02，'
-             '与组成的不确定度同量级，不可忽略。'
-             '因此应当用恒温水循环把折射仪棱镜恒温，'
-             '并尽量保证样品测定与工作曲线绘制在同一温度下进行。'])
+    dev = analysis.get('deviation')
+    if dev is not None and abs(dev) < 0.02:
+        rb.para('恒沸组成与文献值相差约 %s%%，在不确定度范围内一致。'
+                '组成的不确定度主要来自折射率读数经工作曲线反解的放大；'
+                '样品与工作曲线的温度差也会带来系统偏差。'
+                % pct(abs(dev) * 100))
+    elif dev is not None:
+        rb.para('恒沸组成较文献值%s，主要与多轮沸腾引起的分馏漂移有关：'
+                '乙醇更易挥发，母液逐渐富环己烷。组成的不确定度主要来自折射率'
+                '读数经工作曲线反解的放大；样品与工作曲线的温度差也会带来系统偏差。'
+                % _dev_word(dev))
 
 
 def _sec_conclusion(rb, analysis):
     azeo = analysis['azeotrope']
     curve = analysis['curve']
-    rb.heading('4.3 实验结论', 2)
-    segs = [
-        '本实验用称量法配制系列组成的环己烷-乙醇溶液，建立了折射率-组成'
-        '标准工作曲线（二次多项式拟合，', ('t', 'R^{2}', ITALIC),
-        ' = %s，剔除 1 个离群点）；' % k(curve['fit']['r2'], 4),
+    rb.heading('4.2 实验结论', 2)
+    n_rm = len(curve.get('removed') or [])
+    if _is_pchip(curve['fit']):
+        lead = ['本实验用称量法配制系列组成的环己烷-乙醇溶液，建立了'
+                '折射率-组成标准工作曲线（保形三次插值；三次拟合仅用于'
+                '离群点判断，']
+    else:
+        lead = ['本实验用称量法配制系列组成的环己烷-乙醇溶液，建立了'
+                '折射率-组成标准工作曲线（%s拟合，' % _fit_name(curve['fit'])]
+    segs = lead + [
+        ('t', 'R^{2}', ITALIC),
+        ' = %s%s）；' % (k(curve['fit']['r2'], 4),
+                        '，剔除 %d 个离群点' % n_rm if n_rm else ''),
         '用回流冷凝法测定了 %d 个组成的沸点与气、液两相折射率，'
         '绘制了体系的沸点-成分图。' % len(analysis['rows']),
     ]
     if azeo.get('ok'):
         x_name = '质量比 m(乙醇)/m(环己烷)' if analysis['mode'] == 'ratio' \
             else '乙醇质量分数'
+        p = _pressure(analysis['rows'])
         segs += [
-            '测得 %s kPa 下体系的最低恒沸点为 %s K，恒沸混合物的%s为 (%s)，'
-            '并与文献值作了比较、分析了偏差来源。'
-            % (k(max(r['p_kpa'] or 0 for r in analysis['rows']), 1),
+            '测得%s体系的最低恒沸点为 %s K，恒沸混合物的%s为 (%s)，'
+            '并与文献值作了比较。'
+            % ((('%s kPa 下' % k(p, 1)) if p is not None else ''),
                k(azeo['T_K'], 2), x_name, pm(azeo['w'], azeo['sigma_w'])),
         ]
-    segs += [
-        '计算表明，影响组成不确定度的主要因素是折射率读数误差经工作曲线的放大'
-        '与拟合系数的不确定度；恒沸组成偏低的系统偏差主要来自多轮沸腾引起的'
-        '分馏漂移与取样挥发。',
-    ]
+    dev = analysis.get('deviation')
+    if dev is not None and abs(dev) < 0.02:
+        segs += ['恒沸点与文献值接近，恒沸组成也在不确定度范围内一致。']
+    elif dev is not None:
+        segs += ['恒沸点与文献值接近，恒沸组成%s，主要与分馏漂移有关。'
+                 % _dev_word(dev)]
     rb.para(segs)

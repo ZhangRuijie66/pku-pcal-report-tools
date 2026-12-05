@@ -17,7 +17,7 @@ import numpy as np
 DPI = 600
 DPI_PREVIEW = 130
 
-plt.rcParams['font.family'] = ['Times New Roman', 'Microsoft YaHei', 'DejaVu Sans']
+plt.rcParams['font.family'] = ['Times New Roman', 'SimSun', 'DejaVu Serif']
 plt.rcParams['axes.unicode_minus'] = False
 plt.rcParams['mathtext.fontset'] = 'stix'
 plt.rcParams['path.simplify'] = True

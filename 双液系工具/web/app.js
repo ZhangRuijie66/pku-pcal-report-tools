@@ -60,7 +60,7 @@ function fillConfig(c) {
     const el = $(k);
     if (el) el.value = (c[k] === null || c[k] === undefined) ? '' : c[k];
   });
-  $('composition_mode').value = c.composition_mode || 'ratio';
+  $('composition_mode').value = c.composition_mode || 'frac';
 }
 function readConfig() {
   const cfg = {};
@@ -147,6 +147,7 @@ function renderCurve() {
     '<th>n</th><th>剔除</th><th></th></tr></thead><tbody>';
   html += bottleRow(-1, null);
   rows.forEach((p, i) => { html += bottleRow(i, p); });
+  html += bottleRow(rows.length, null);   // 纯乙醇锚点（x=1），原来漏了这一行
   html += '</tbody>';
   $('curveTable').innerHTML = html;
 
@@ -157,9 +158,11 @@ function renderCurve() {
     if (i < 0 || i === rows.length) {
       const label = i < 0 ? '纯环己烷（x=0）' : '纯乙醇（x=1）';
       const nVal = i < 0 ? DATA.n_cyclohexane : DATA.n_ethanol;
+      const pure = i < 0 ? 'cyc' : 'eth';
       return '<tr style="color:#5b6472"><td>' + idx + '</td>' +
         '<td colspan="2">' + label + '</td>' +
-        '<td>' + (nVal == null ? '—' : esc(nVal)) + '</td>' +
+        '<td><input type="number" step="0.0001" data-f="pure_n" data-pure="' +
+        pure + '" value="' + (nVal == null ? '' : esc(nVal)) + '"></td>' +
         '<td></td><td></td></tr>';
     }
     return '<tr data-bottle="' + i + '"><td>' + idx + '</td>' +
@@ -222,10 +225,23 @@ function renderResults(s) {
   $('curveTableResult').innerHTML = curveRows;
   let note = '';
   if (fit.A != null) {
-    note += '采用曲线：n = (' + num(fit.A, 5) + '±' + num(fit.se_A, 5) + ')x² + (' +
-      num(fit.B, 5) + '±' + num(fit.se_B, 5) + ')x + (' + num(fit.C, 5) + '±' +
-      num(fit.se_C, 5) + ')，R² = ' + num(fit.r2, 5) +
-      '；全部点拟合 R² = ' + num(fitAll.r2, 5) + '。';
+    if (fit.degree >= 3) {
+      const head = fit.inversion === 'pchip'
+        ? '三次拟合（仅用于离群点判断）：' : '采用曲线：';
+      note += head + 'n = (' + num(fit.D, 5) + '±' + num(fit.se_D, 5) +
+        ')x³ + (' + num(fit.A, 5) + '±' + num(fit.se_A, 5) + ')x² + (' +
+        num(fit.B, 5) + '±' + num(fit.se_B, 5) + ')x + (' +
+        num(fit.C, 5) + '±' + num(fit.se_C, 5) + ')，R² = ' + num(fit.r2, 5) +
+        '；全部点拟合 R² = ' + num(fitAll.r2, 5) + '。';
+    } else {
+      note += '采用曲线：n = (' + num(fit.A, 5) + '±' + num(fit.se_A, 5) + ')x² + (' +
+        num(fit.B, 5) + '±' + num(fit.se_B, 5) + ')x + (' + num(fit.C, 5) + '±' +
+        num(fit.se_C, 5) + ')，R² = ' + num(fit.r2, 5) +
+        '；全部点拟合 R² = ' + num(fitAll.r2, 5) + '。';
+    }
+    if (fit.inversion === 'pchip') {
+      note += ' 三次曲线在 [0,1] 内非单调（纯乙醇端有小幅回升），反解已改用保形插值。';
+    }
   }
   if ((curve.outliers || []).length) {
     note += ' 学生化残差 |r|>2：' + curve.outliers.map((o) =>
@@ -243,7 +259,7 @@ function renderResults(s) {
       num(a.vapor_min.w, 4) + ' / ' + num(a.vapor_min.T_K, 2) + ' K</td></tr>';
     if (a.liquid_min) arows += '<tr><td>液相线最低点</td><td>' +
       num(a.liquid_min.w, 4) + ' / ' + num(a.liquid_min.T_K, 2) + ' K</td></tr>';
-    if (s.lit_x != null) arows += '<tr><td>文献组成（本口径）</td><td>' +
+    if (s.lit_x != null) arows += '<tr><td>文献组成</td><td>' +
       num(s.lit_x, 4) + '，偏差 ' + (s.deviation == null ? '—' : num(s.deviation * 100, 1) + '%') + '</td></tr>';
   } else {
     arows = '<tr><td class="hint">' + esc(a.reason || '数据不足') + '</td></tr>';
@@ -465,6 +481,80 @@ async function loadSample() {
   finally { busy(false); }
 }
 
+/* ---------------------------------------------------------------- 表格导入
+ * 选一个 .xlsx/.csv，后端按列名模糊匹配解析（环己烷/乙醇的质量或体积、
+ * 折射率、气相/液相折射率、沸点、压强），只读不写盘。
+ * 工作曲线文件若没有折射率列，按位置保留原表格里已填的 n。
+ */
+async function importTable(target) {
+  if (!window.PcalFiles) { toast('文件选择组件未加载'); return; }
+  const path = await PcalFiles.pickFile(DATA_DIR,
+    ['.xlsx', '.xlsm', '.csv', '.txt', '.tsv']);
+  if (!path) return;
+  busy(true, '读取表格…');
+  try {
+    const r = await api('/api/import_table', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    if (!r.ok) throw new Error(r.error || '读取失败');
+    const curve = r.curve || [];
+    const boils = r.boiling || [];
+    const pure = r.pure || {};
+    const hasPure = pure.n_cyclohexane != null || pure.n_ethanol != null;
+    if (target === 'curve') {
+      if (!curve.length && !hasPure) {
+        throw new Error('文件里没有识别到工作曲线（需要环己烷/乙醇质量列）');
+      }
+      const old = DATA.curve || [];
+      if (curve.length && old.length && !confirm('将用文件里的 ' + curve.length +
+          ' 行替换当前工作曲线 ' + old.length + ' 行（未保存的编辑会丢）。继续？')) {
+        return;
+      }
+      const kept = [];
+      if (old.length === curve.length && curve.every((p) => p.n == null) &&
+          old.some((p) => p && p.n != null)) {
+        curve.forEach((p, i) => {
+          if (p.n == null && old[i] && old[i].n != null) {
+            p.n = old[i].n; kept.push(i + 1);
+          }
+        });
+      }
+      if (curve.length) {
+        DATA.curve = curve;
+        DATA.curve_exclude = [];
+      }
+      if (pure.n_cyclohexane != null) DATA.n_cyclohexane = pure.n_cyclohexane;
+      if (pure.n_ethanol != null) DATA.n_ethanol = pure.n_ethanol;
+      fillData(DATA);
+      await recalc();
+      toast('已导入 ' + curve.length + ' 行工作曲线' +
+        (hasPure ? '与纯组分 n' : '') +
+        (kept.length ? '，保留了原表格对应位置的折射率' : '') +
+        (boils.length ? '；文件里另有 ' + boils.length + ' 行沸点数据' : ''), 6000);
+    } else {
+      if (!boils.length) {
+        throw new Error('文件里没有识别到沸点数据（需要体积 + 气相/液相折射率列）');
+      }
+      const old = DATA.boiling || [];
+      if (old.length && !confirm('将用文件里的 ' + boils.length +
+          ' 行替换当前沸点数据 ' + old.length + ' 行（未保存的编辑会丢）。继续？')) {
+        return;
+      }
+      DATA.boiling = boils;
+      fillData(DATA);
+      await recalc();
+      toast('已导入 ' + boils.length + ' 行沸点数据' +
+        (curve.length ? '；文件里另有 ' + curve.length + ' 行工作曲线' : ''), 6000);
+    }
+    const warn = (r.warnings || []).join('；');
+    if (warn) { console.warn('[表格导入]', r.warnings); toast(warn, 8000); }
+  } catch (e) {
+    toast('导入失败：' + e.message, 8000);
+  } finally { busy(false); }
+}
+
 function addBottle() {
   const d = readData();
   d.curve.push({ m1: null, m2: null, n: null });
@@ -506,9 +596,25 @@ function bindUI() {
   $('btnPickDir').onclick = pickDataDir;
   $('btnAddBottle').onclick = addBottle;
   $('btnAddBoil').onclick = addBoil;
+  $('btnImportCurve').onclick = () => importTable('curve');
+  $('btnImportBoil').onclick = () => importTable('boil');
   $('curveTable').addEventListener('click', (e) => {
     const del = e.target.closest('button[data-del-bottle]');
     if (del) deleteBottle(Number(del.dataset.delBottle));
+  });
+  // 纯组分 n 在「工作曲线滴瓶」表首/表尾与「纯组分折射率」卡片里都能改，双向同步。
+  $('curveTable').addEventListener('input', (e) => {
+    const el = e.target.closest('input[data-pure]');
+    if (!el) return;
+    const card = $(el.dataset.pure === 'cyc' ? 'n_cyclohexane' : 'n_ethanol');
+    if (card) card.value = el.value;
+  });
+  ['n_cyclohexane', 'n_ethanol'].forEach((id) => {
+    $(id).addEventListener('input', () => {
+      const pure = id === 'n_cyclohexane' ? 'cyc' : 'eth';
+      const el = document.querySelector('#curveTable input[data-pure="' + pure + '"]');
+      if (el) el.value = $(id).value;
+    });
   });
   $('boilTable').addEventListener('click', (e) => {
     const del = e.target.closest('button[data-del-boil]');

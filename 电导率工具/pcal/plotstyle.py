@@ -79,7 +79,7 @@ DPI_PREVIEW = 130
 def apply_style():
     """设置全局 rcParams。每个绘图模块导入后调用一次（幂等）。"""
     plt.rcParams.update({
-        'font.family': ['Times New Roman', 'Microsoft YaHei', 'DejaVu Sans'],
+        'font.family': ['Times New Roman', 'SimSun', 'DejaVu Serif'],
         'axes.unicode_minus': False,
         'mathtext.fontset': 'stix',
         'font.size': FS_TICK,

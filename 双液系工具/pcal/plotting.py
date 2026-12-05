@@ -6,11 +6,12 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.interpolate import PchipInterpolator
 
 DPI = 600
 DPI_PREVIEW = 150
 
-plt.rcParams['font.family'] = ['Times New Roman', 'Microsoft YaHei', 'DejaVu Sans']
+plt.rcParams['font.family'] = ['Times New Roman', 'SimSun', 'DejaVu Serif']
 plt.rcParams['axes.unicode_minus'] = False
 plt.rcParams['mathtext.fontset'] = 'stix'
 plt.rcParams['path.simplify'] = True
@@ -40,12 +41,18 @@ def _x_label(mode):
 
 
 def _poly_label(fit):
-    return '$n=%.5f\\,x^2%+.5f\\,x%+.5f$' % (fit['A'], fit['B'], fit['C'])
+    deg = int(fit.get('degree') or 2)
+    if deg >= 3:
+        # 四次项太长，分成两行，避免在 11.5 cm 版面里超宽
+        return ('$n=%.5f\\,x^3%+.5f\\,x^2$' % (fit['D'], fit['A']),
+                '$%+.5f\\,x%+.5f$' % (fit['B'], fit['C']))
+    return ('$n=%.5f\\,x^2%+.5f\\,x%+.5f$' % (fit['A'], fit['B'], fit['C']),)
 
 
 def make_curve_figure(curve, which='fit'):
-    """标准工作曲线：全部点 + 二次拟合（which='fit_all' 为剔除前的拟合）。"""
+    """标准工作曲线：全部点 + 多项式拟合（which='fit_all' 为剔除前的拟合）。"""
     fit = curve[which]
+    deg = int((fit or {}).get('degree') or 2)
     fig, ax = plt.subplots(figsize=(6.6, 4.4), dpi=120)
     inc = [p for p in curve['points'] if p['in_fit']]
     exc = [p for p in curve['points'] if not p['in_fit']]
@@ -55,17 +62,46 @@ def make_curve_figure(curve, which='fit'):
         ax.plot([p['x'] for p in exc], [p['n'] for p in exc], 'o', mfc='white',
                 mec=C_DATA, markersize=5.5 * CURVE_SCALE, label='剔除点')
     xx = np.linspace(0.0, 1.0, 200)
-    yy = fit['A'] * xx ** 2 + fit['B'] * xx + fit['C']
-    ax.plot(xx, yy, color=C_FIT, linewidth=1.5 * CURVE_SCALE, label='二次拟合')
-    ax.text(0.04, 0.96, _poly_label(fit), transform=ax.transAxes,
-            fontsize=13 * CURVE_SCALE, va='top')
-    ax.text(0.04, 0.86, '$R^2=%.5f$' % fit['r2'], transform=ax.transAxes,
-            fontsize=13 * CURVE_SCALE, va='top')
+    pchip = deg >= 3 and fit.get('inversion') == 'pchip'
+    if pchip:
+        px = np.asarray(fit.get('px') or [], float)
+        pn = np.asarray(fit.get('pn') or [], float)
+        order = np.argsort(px, kind='stable')
+        px, pn = px[order], pn[order]
+        ux, uy = [px[0]], [pn[0]]
+        for xi, yi in zip(px[1:], pn[1:]):
+            if abs(xi - ux[-1]) < 1e-12:
+                uy[-1] = 0.5 * (uy[-1] + yi)
+            else:
+                ux.append(xi)
+                uy.append(yi)
+        yy = PchipInterpolator(np.asarray(ux), np.asarray(uy))(xx)
+        curve_label = '保形插值'
+    else:
+        yy = ((float(fit.get('D') or 0.0) * xx ** 3 + fit['A'] * xx ** 2
+               + fit['B'] * xx + fit['C']))
+        curve_label = '三次拟合' if deg >= 3 else '二次拟合'
+    ax.plot(xx, yy, color=C_FIT, linewidth=1.5 * CURVE_SCALE,
+            label=curve_label)
+    if pchip:
+        ax.text(0.96, 0.96, '三次拟合仅用于离群点判断', transform=ax.transAxes,
+                fontsize=13 * CURVE_SCALE, va='top', ha='right')
+        ax.text(0.96, 0.86, '$R^2=%.5f$' % fit['r2'], transform=ax.transAxes,
+                fontsize=13 * CURVE_SCALE, va='top', ha='right')
+    else:
+        lines = _poly_label(fit)
+        y0 = 0.96
+        for i, line in enumerate(lines):
+            ax.text(0.96, y0 - 0.09 * i, line, transform=ax.transAxes,
+                    fontsize=13 * CURVE_SCALE, va='top', ha='right')
+        ax.text(0.96, y0 - 0.09 * len(lines), '$R^2=%.5f$' % fit['r2'],
+                transform=ax.transAxes, fontsize=13 * CURVE_SCALE, va='top',
+                ha='right')
     ax.set_xlabel(_x_label(curve['mode']))
     ax.set_ylabel('折射率 n')
     ax.legend(fontsize=13 * CURVE_SCALE, loc='lower left')
     _style(ax, CURVE_SCALE)
-    fig.tight_layout()
+    fig.tight_layout(pad=1.2)
     return fig
 
 
@@ -85,11 +121,6 @@ def make_phase_figure(rows, azeo, mode):
                 markersize=4.5 * PHASE_SCALE)
         ax.plot([azeo['w']], [azeo['T_K']], '*', color=C_FIT,
                 markersize=13 * PHASE_SCALE)
-        ax.annotate('最低恒沸点\n%.2f K, %.3f' % (azeo['T_K'], azeo['w']),
-                    xy=(azeo['w'], azeo['T_K']), xytext=(0.72, 0.14),
-                    textcoords='axes fraction', fontsize=13 * PHASE_SCALE,
-                    arrowprops=dict(arrowstyle='->',
-                                    linewidth=0.8 * PHASE_SCALE, color='0.3'))
         ax.axhline(azeo['T_K'], color='0.6', linewidth=0.6 * PHASE_SCALE,
                    linestyle=':')
     else:
@@ -103,5 +134,5 @@ def make_phase_figure(rows, azeo, mode):
     ax.set_ylabel('$T$ / K')
     ax.legend(fontsize=13 * PHASE_SCALE, loc='upper center')
     _style(ax, PHASE_SCALE)
-    fig.tight_layout()
+    fig.tight_layout(pad=1.2)
     return fig

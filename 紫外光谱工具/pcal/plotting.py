@@ -32,7 +32,7 @@ FS_LEGEND = 13.0
 FS_ANNOT = 13.0
 LW_DATA = 1.5
 
-plt.rcParams['font.family'] = ['Times New Roman', 'Microsoft YaHei', 'DejaVu Sans']
+plt.rcParams['font.family'] = ['Times New Roman', 'SimSun', 'DejaVu Serif']
 plt.rcParams['axes.unicode_minus'] = False
 plt.rcParams['mathtext.fontset'] = 'stix'
 plt.rcParams['path.simplify'] = True

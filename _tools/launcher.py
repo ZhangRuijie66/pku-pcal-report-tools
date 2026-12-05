@@ -98,6 +98,8 @@ DEPS = {
     '偶极矩工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
     # 电导率工具的 pcal/shared.py 真的 import openpyxl（解析周三组共享数据表）
     '电导率工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
+    # 双液系工具的 pcal/tableimport.py 真的 import openpyxl（导入 Excel 标准曲线）
+    '双液系工具': ['numpy', 'scipy', 'matplotlib', 'python-docx', 'openpyxl'],
     # paramiko 在 vendor/ 里有自带副本（gcalc/hpc.py 的 _load_paramiko），
     # 缺了也能跑，所以不算硬依赖；rdkit/numpy/matplotlib 与它自己的
     # requirements.txt 对齐。

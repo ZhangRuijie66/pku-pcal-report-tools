@@ -20,7 +20,7 @@ def default_config():
         'room_temp': None,
         'pressure': None,
         # ---- 处理
-        'composition_mode': 'ratio',   # 'ratio' 质量比（参照口径）/ 'frac' 质量分数（讲义字面）
+        'composition_mode': 'frac',    # 'frac' 质量分数（讲义口径，默认）/ 'ratio' 质量比（旧报告对照）
         'sigma_n': 0.0005,             # 折射率读数标准差（最后一位估读）
         'lit_T_K': 337.95,             # 文献恒沸点（CRC，见参照报告引用）
         'lit_w': 0.3128,               # 文献恒沸组成：乙醇质量分数（会按口径换算）

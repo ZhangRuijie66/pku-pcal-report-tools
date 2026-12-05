@@ -2,6 +2,7 @@
 """双液体系沸点-成分图实验报告生成 —— 本地网页服务。"""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -27,6 +28,7 @@ from pcal import phase, plotting                       # noqa: E402
 from pcal.jsonutil import core_json_dumps
 from pcal import report as rpt                         # noqa: E402
 from pcal import dataloc, filepick
+from pcal import tableimport
 from pcal import profile
 from pcal import workspace
 from pcal.atomicio import atomic_write_json
@@ -106,6 +108,39 @@ def _load_snapshot(payload):
         STATE['key'] = None          # 让下一次 _analysis 强制重算
     return {'ok': True, 'name': os.path.basename(path), 'rel': rel,
             'dir': os.path.abspath(d), 'data': data}
+
+
+def _import_table(payload):
+    """POST /api/import_table：把 Excel / CSV 解析成工作曲线与沸点数据。
+
+    **只读**：不写盘、不改 STATE。前端拿到结果填进表格，用户确认后
+    仍走「保存数据」（/api/data）才会落盘——避免点一下就把真实读数换掉。
+    """
+    payload = payload or {}
+    path = str(payload.get('path') or '').strip()
+    name = str(payload.get('name') or '').strip()
+    b64 = str(payload.get('b64') or '').strip()
+    try:
+        if b64:
+            try:
+                raw = base64.b64decode(b64, validate=False)
+            except Exception:                          # noqa: BLE001
+                return {'ok': False, 'error': '文件内容不是合法的 base64'}
+            result = tableimport.parse_bytes(raw, name or '导入表.xlsx')
+        elif path:
+            result = tableimport.parse_file(path)
+        else:
+            return {'ok': False,
+                    'error': '请提供表格文件路径（path）或文件内容（b64）'}
+    except tableimport.TableImportError as exc:
+        return {'ok': False, 'error': str(exc)}
+    except (OSError, ValueError) as exc:
+        return {'ok': False, 'error': '读取表格失败：%s' % exc}
+    out = {'ok': True}
+    out.update(result)
+    if path:
+        out['path'] = os.path.abspath(path)
+    return out
 
 
 
@@ -482,6 +517,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({'ok': True, 'data_file': DATA_FILE})
             if u.path == '/api/load':
                 return self._json(_load_snapshot(self._body()))
+            if u.path == '/api/import_table':
+                return self._json(_import_table(self._body()))
             return self._json({'ok': False, 'error': 'not found: ' + u.path}, 404)
         except BodyTooLarge as exc:
             return self._json({'ok': False, 'error': str(exc)}, 413)

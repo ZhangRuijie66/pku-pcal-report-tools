@@ -114,8 +114,8 @@ td input[type=checkbox]{transform:scale(1.05)}
       <div class="grid2">
         <div class="field"><label>组成变量（工作曲线横坐标）</label>
           <select id="composition_mode">
-            <option value="ratio">质量比 m₁/m₂（参照口径，拟合最好）</option>
-            <option value="frac">质量分数 m₁/(m₁+m₂)（讲义字面）</option>
+            <option value="frac">质量分数 m₁/(m₁+m₂)（默认）</option>
+            <option value="ratio">质量比 m₁/m₂（2025 参照报告对照）</option>
           </select>
         </div>
         <div class="field"><label>折射率读数 σ_n</label>
@@ -127,7 +127,7 @@ td input[type=checkbox]{transform:scale(1.05)}
         <div class="field"><label>文献恒沸组成（乙醇质量分数）</label>
           <input type="number" step="0.0001" id="lit_w"></div>
       </div>
-      <p class="hint">文献值一律以乙醇质量分数填写（CRC：0.3128）；选「质量比」口径时
+      <p class="hint">文献值一律以乙醇质量分数填写（CRC：0.3128）；选质量比时
         工具会自动换算成同一变量再比较。σ_n 是折射率最后一位的估读误差（默认 0.0005）。</p>
     </section>
 
@@ -161,7 +161,8 @@ td input[type=checkbox]{transform:scale(1.05)}
       <div class="scroll"><table id="curveTable"></table></div>
       <div class="btnrow">
         <button class="btn mini" id="btnAddBottle">+ 添加滴瓶</button>
-        <span class="hint" style="margin:0">m₁ = 乙醇质量，m₂ = 环己烷质量。</span>
+        <button class="btn mini" id="btnImportCurve">从表格导入…</button>
+        <span class="hint" style="margin:0">m₁ = 乙醇质量，m₂ = 环己烷质量；支持 .xlsx / .csv，列名可写「m环己烷」「环己烷质量/g」等。</span>
       </div>
     </section>
 
@@ -170,6 +171,8 @@ td input[type=checkbox]{transform:scale(1.05)}
       <div class="scroll"><table id="boilTable"></table></div>
       <div class="btnrow">
         <button class="btn mini" id="btnAddBoil">+ 添加一组</button>
+        <button class="btn mini" id="btnImportBoil">从表格导入…</button>
+        <span class="hint" style="margin:0">支持 .xlsx / .csv；体积、气相/液相折射率可各有多列平行读数。</span>
       </div>
     </section>
   </aside>

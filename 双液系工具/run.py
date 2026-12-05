@@ -49,18 +49,29 @@ def self_test():
                room_temp=20.0, pressure=101.6)
 
     data = phase.sample_data()
-    for mode, expect in (('ratio', '参照报告口径'),
-                         ('frac', '讲义字面口径（质量分数）')):
+    for mode, expect in (('frac', '质量分数口径（默认，讲义）'),
+                         ('ratio', '质量比口径（旧报告对照）')):
         cfg2 = dict(cfg, composition_mode=mode)
         an = phase.analyze(data, cfg2)
         fit = an['curve']['fit']
         azeo = an['azeotrope']
         print('示例数据自检（%s）' % expect)
-        print('  工作曲线：n = (%s±%s)x² + (%s±%s)x + (%s±%s)，R2=%.5f'
-              % (val_like(fit['A'], fit['se_A']), val_like(fit['se_A']),
-                 val_like(fit['B'], fit['se_B']), val_like(fit['se_B']),
-                 val_like(fit['C'], fit['se_C']), val_like(fit['se_C']),
-                 fit['r2']))
+        if fit.get('degree', 2) >= 3:
+            label = ('三次拟合（仅用于离群点判断）'
+                     if fit.get('inversion') == 'pchip' else '工作曲线')
+            print('  %s：n = (%s±%s)x³ + (%s±%s)x² + (%s±%s)x + (%s±%s)，R2=%.5f'
+                  % (label,
+                     val_like(fit['D'], fit['se_D']), val_like(fit['se_D']),
+                     val_like(fit['A'], fit['se_A']), val_like(fit['se_A']),
+                     val_like(fit['B'], fit['se_B']), val_like(fit['se_B']),
+                     val_like(fit['C'], fit['se_C']), val_like(fit['se_C']),
+                     fit['r2']))
+        else:
+            print('  工作曲线：n = (%s±%s)x² + (%s±%s)x + (%s±%s)，R2=%.5f'
+                  % (val_like(fit['A'], fit['se_A']), val_like(fit['se_A']),
+                     val_like(fit['B'], fit['se_B']), val_like(fit['se_B']),
+                     val_like(fit['C'], fit['se_C']), val_like(fit['se_C']),
+                     fit['r2']))
         outliers = ', '.join('%d号点 r=%.2f' % (o['index'], o['r'])
                              for o in an['curve']['outliers']) or '无'
         print('  离群点（|r|>2）：%s；剔除：%s'
@@ -72,7 +83,7 @@ def self_test():
         for w in an['warnings']:
             print('  ⚠', w)
 
-    cfg = dict(cfg, composition_mode='ratio')
+    cfg = dict(cfg, composition_mode='frac')
     an = phase.analyze(data, cfg)
     out_dir = os.path.join(OUT_DIR, '自检报告（双液系）')
     out = os.path.join(out_dir, '自检报告.docx')

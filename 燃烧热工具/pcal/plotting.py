@@ -34,7 +34,7 @@ def style_axes(ax):
     ax.xaxis.label.set_size(LABEL_SIZE)
     ax.yaxis.label.set_size(LABEL_SIZE)
 
-plt.rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'Source Han Sans CN', 'DejaVu Sans']
+plt.rcParams['font.family'] = ['Times New Roman', 'SimSun', 'DejaVu Serif']
 plt.rcParams['axes.unicode_minus'] = False
 plt.rcParams['path.simplify'] = True
 plt.rcParams['path.simplify_threshold'] = 0.5
