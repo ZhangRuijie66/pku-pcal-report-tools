@@ -766,17 +766,12 @@ def _sec_weak(rb, an, fig_kfit):
     rb.equation(r'K^{\ominus}=\frac{1}{c^{\ominus}}\times'
                 r'\frac{\kappa_{corrected}^{2}}'
                 r'{c(\Lambda_{m}^{\infty})^{2}-\kappa_{corrected}\Lambda_{m}^{\infty}}')
-    # σ_κ 的末位由**仪器分辨力**决定，不由字符串里写了几个小数位决定。
+    # σ_κ 的末位由**仪器量程的分辨力**决定（DDSJ-307F 说明书表1-1），
+    # 不由字符串里写了几位小数决定。
     #
-    # ⚠ 这里原来印的是“σ_κ 随记录的小数位数而变（2×10^{−d}，d 为读数的小数位数）”。
-    # 那句话描述的是一个**已经修掉的缺陷**：按小数位定末位时，同一个仪器读数
-    #      '0.277' → 3 位小数 → σ_κ = 2×10⁻³
-    #      '0.2770' → 4 位小数 → σ_κ = 2×10⁻⁴        相差 10 倍
-    # 学生习惯把末尾的 0 省掉，于是“抄了几个 0”直接决定报告精度。
-    # 现在末位按读数量级分档（见 conduct.py 的 KAPPA_RANGE_EDGES）：
-    #   κ > 0.02 S·m⁻¹（仪器大量程，显示到 1 μS·cm⁻¹） → 末位 1e-4 → σ_κ = 2×10⁻⁴
-    #   κ ≤ 0.02 S·m⁻¹（小量程，显示到 0.1 μS·cm⁻¹）    → 末位 1e-5 → σ_κ = 2×10⁻⁵
-    # 所以正文按读数所在的量程统计，不再提“小数位数”。
+    # ⚠ 这里原来印的是“σ_κ 随记录的小数位数而变（2×10^{−d}）”，
+    # 学生省掉末尾的 0 就会让报告精度差 10 倍。现在末位按七个量程分档
+    # （见 conduct.py 的 KAPPA_RANGE_EDGES），正文按读数所在量程统计。
     def _sigma_txt(v):
         """2e-4 这种值写成普通文本：2×10⁻⁴（用真上标标记，交给 add_rich_text）。"""
         exp = int(round(__import__('math').log10(v)))
@@ -796,12 +791,11 @@ def _sec_weak(rb, an, fig_kfit):
             counts = {v: sig_all.count(v) for v in uniq}
             parts = '、'.join('%d 个读数取 %s' % (counts[v], _sigma_txt(v))
                              for v in uniq)
+            tiers = '、'.join('%g' % (10.0 ** (4 - d))
+                              for _lo, d in reversed(conduct.KAPPA_RANGE_EDGES))
             sig_segs = [('t', 'σ_{κ}', ITALIC),
-                        ' 按读数量程分档（大量程 ',
-                        ('t', 'κ', ITALIC),
-                        ' > 0.02 S·m⁻¹ 末位取 1×10^{−4}、小量程 ',
-                        ('t', 'κ', ITALIC),
-                        ' ≤ 0.02 S·m⁻¹ 末位取 1×10^{−5}）：'
+                        ' 按说明书七个量程的最小分辨力（%s μS·cm⁻¹）分档：'
+                        % tiers,
                         '%s S·m⁻¹。' % parts]
     else:
         sig_segs = [('t', 'σ_{κ}', ITALIC), '。']
@@ -1136,7 +1130,7 @@ def _sec_error_budget(rb, an):
              '重算，与正文的计算共用同一套函数，因此不存在另一套口径。'])
     _NAME = {'fit': ('拟合误差', '各物种 ', None),
              'conc': ('溶液浓度', '母液标定 + 容量瓶定容', None),
-             'read': ('电导率读数', '仪器末位（取 2）', None),
+             'read': ('电导率读数', '说明书量程分辨力（末位取 2）', None),
              'pip': ('移液管允差', 'GB/T 12807 A 类', None),
              'comp': ('温度补偿', '仪器补偿系数与真实 β 之差', None),
              'fluct': ('温度波动', '恒温槽波动', None)}
