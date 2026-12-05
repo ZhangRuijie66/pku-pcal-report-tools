@@ -288,8 +288,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
                 _num(a['mu'][3.0], 2),
                 _num(a['n'][3.0], 1),
             ])
-    rb.caption('表3  已知样品的摩尔磁化率（χ_{m} / (10^{−8} m^{3}·mol^{−1})）')
-    rb.table(headers3, rows3, widths_cm=[3.2, 1.8, 3.4, 3.4, 2.4, 2.4])
+    rb.caption('表3  已知样品的摩尔磁化率（单位 10^{−8} m^{3}·mol^{−1}）')
+    rb.table(headers3, rows3, widths_cm=[3.2, 1.8, 3.2, 3.2, 2.3, 2.3])
 
     headers4 = ['高度', 'χ(3.00 A)', '相对标准偏差', 'χ(4.00 A)', '相对标准偏差']
     rows4 = []
@@ -304,7 +304,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             _num(a['chi_mass'][4.0] * 1e7, 2),
             ('%.2f%%' % (a['rsd'][4.0] * 100)) if a['rsd'][4.0] is not None else '—',
         ])
-    rb.caption('表4  未知样的比磁化率（两次平行平均；χ / (10^{−7} m^{3}·kg^{−1})）')
+    rb.caption('表4  未知样的比磁化率（两次平行平均；单位 10^{−7} m^{3}·kg^{−1}）')
     rb.table(headers4, rows4, widths_cm=[2.4, 3.4, 2.6, 3.4, 2.6])
     log('表3/表4 已生成')
 
