@@ -638,6 +638,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             summary['saved_path'] = save_data(_data_path(cfg), data)
             self._json(summary)
+        elif path == '/api/clear':
+            # 清空数据：把 11 组全空的表写入数据文件，并更新内存。
+            # 以前只能在逐格删数；「载入示例」后示例还会经 localStorage 草稿
+            # 在下次启动时被恢复回来，所以这里必须真正落盘一份空表。
+            cfg = self._post_cfg(payload)
+            data = magnetic.empty_data()
+            an = _analysis(cfg, data, force=True)
+            summary = _summary(an)
+            summary['saved_path'] = save_data(_data_path(cfg), data)
+            self._json(summary)
         elif path == '/api/export':
             cfg = default_config_with_saved(load_settings())
             for key, value in payload.get('config', {}).items():

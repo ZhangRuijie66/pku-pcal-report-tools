@@ -187,6 +187,24 @@ class MagnetDefaultDataTests(unittest.TestCase):
         _code, s = self.get_json('/api/state')
         self.assertEqual(s['data']['tube'], {})
 
+    def test_clear_endpoint_writes_empty_table(self):
+        """「清空数据」：写 11 组空表、清空内存，再读 state 仍为空。"""
+        with open(self.server.DATA_FILE, 'w', encoding='utf-8') as fh:
+            json.dump(self.mag.sample_data(), fh)
+        code, r = self.post_json('/api/clear',
+                                 {'config': {'data_dir': self.tmp.name}})
+        self.assertEqual(code, 200)
+        self.assertEqual(r['samples'], {})
+        self.assertTrue(all(v is None for row in r['data']['rows']
+                            for v in row['m']))
+        with open(r['saved_path'], encoding='utf-8') as fh:
+            saved = json.load(fh)
+        self.assertEqual(len(saved['rows']), 11)
+        self.assertTrue(all(v is None for row in saved['rows']
+                            for v in row['m']))
+        _code, s = self.get_json('/api/state')
+        self.assertEqual(s['samples'], {})
+
     # ------------------------------------------------------------ (e) 导出友好错误
     def test_export_on_empty_data_is_friendly_error(self):
         code, r = self.post_json('/api/export', {'config': {}, 'data': None})

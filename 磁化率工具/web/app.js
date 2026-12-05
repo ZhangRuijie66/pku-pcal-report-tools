@@ -388,11 +388,42 @@ async function loadSample() {
     const s = await api('/api/sample', { method: 'POST' });
     renderState(s, false);
     renderRaw(state.data);
-    if (window.PcalDraft) PcalDraft.save();
+    // 示例只是「看看」，不能进草稿：否则下次打开会被草稿恢复并写进数据文件，
+    // 变成删不掉的示例数据（用户 2026-12-06 反馈）。
+    if (window.PcalDraft) {
+      PcalDraft.flush();
+      PcalDraft.clear();
+    }
     setStatus('已载入示例数据');
-    toast('已载入示例数据');
+    toast('已载入示例数据（未保存；点「清空数据」可恢复空表）');
   } catch (e) {
     toast('载入失败：' + e.message, 6000);
+  } finally {
+    busy(false);
+  }
+}
+
+async function clearData() {
+  if (!confirm('清空全部称量读数与实验温度？\n会写入一份空数据，并清除本地草稿。')) {
+    return;
+  }
+  busy(true, '正在清空…');
+  try {
+    const s = await api('/api/clear', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: readConfig() }),
+    });
+    renderState(s, false);
+    renderRaw(state.data);
+    // 先 flush 把待存定时器取消，再清草稿，避免清空后又被写回一份草稿
+    if (window.PcalDraft) {
+      PcalDraft.flush();
+      PcalDraft.clear();
+    }
+    setStatus('数据已清空 · ' + new Date().toLocaleTimeString());
+    toast('已清空：11 组读数与实验温度');
+  } catch (e) {
+    toast('清空失败：' + e.message, 6000);
   } finally {
     busy(false);
   }
@@ -563,6 +594,7 @@ async function exportReport() {
 
 function bindUI() {
   $('btnSample').addEventListener('click', loadSample);
+  $('btnClear').addEventListener('click', clearData);
   $('btnSaveData').addEventListener('click', saveData);
   $('fileInput').addEventListener('change', (e) => importData(e.target.files[0]));
   $('btnBrowse').addEventListener('click', pickDataDir);
