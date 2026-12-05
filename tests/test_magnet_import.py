@@ -116,7 +116,7 @@ class DataTableRoundTripTests(unittest.TestCase):
         data = self._data()
         an1, res = self._roundtrip(data, _cfg())
         self.assertEqual(res['info']['format'], 'xlsx')
-        self.assertEqual(res['info']['sheets'], ['说明', '称量读数', '结果'])
+        self.assertEqual(res['info']['sheets'], ['说明', '表1', '结果'])
         self._assert_raw_equal(res, data, 'xlsx')
         an2 = self.analysis.run_analysis(res['data'])
         self._assert_an_equal(an1, an2, 'xlsx')
@@ -206,7 +206,7 @@ class DataTableRoundTripTests(unittest.TestCase):
             self.exportdata.write(str(src), data, _cfg(), 'xlsx',
                                   an=self.analysis.run_analysis(data))
             wb = openpyxl.load_workbook(str(src))
-            wb['称量读数'].title = 'Sheet1'
+            wb['表1'].title = 'Sheet1'
             dst = Path(tmp) / 'b.xlsx'
             wb.save(str(dst))
             res = self.importdata.read('b.xlsx', dst.read_bytes(), data)

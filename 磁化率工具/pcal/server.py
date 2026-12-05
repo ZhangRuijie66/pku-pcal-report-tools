@@ -142,7 +142,7 @@ def _current_data():
     path = _data_path()
     if os.path.exists(path):
         try:
-            return load_data(path)
+            return magnetic.normalize(load_data(path))
         except (OSError, ValueError):
             pass
     # 没有已保存数据 → 空结构（默认不再载入示例；示例由「载入示例数据」
@@ -627,6 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                 if key in cfg and value not in (None, ''):
                     cfg[key] = value
             data = payload.get('data') if payload.get('data') else _current_data()
+            data = magnetic.normalize(data)
             # 先算成功再落盘：旧代码先 save_data() 后 _analysis()，
             # 非法数据虽然返 400，文件却已经被写坏了。
             try:

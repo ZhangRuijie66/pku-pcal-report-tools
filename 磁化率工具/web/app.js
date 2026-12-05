@@ -114,6 +114,93 @@ function renderTable(s) {
   $('dataTable').innerHTML = head + '<tbody>' + body + '</tbody>';
 }
 
+/* ---------------------------------------------------------------- 原始数据（讲义表1）
+ * 11 组 × 6 个电流：每组 6 个 m 与 6 个 B₀ 都可在页面直接输入。
+ * 输入后只走 /api/calc（纯算不落盘），要存盘仍点「保存数据」。
+ */
+const COND_LABELS = ['0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓'];
+let rawTimer = null;
+
+function _cell(v) { return (v === null || v === undefined) ? '' : String(v); }
+
+function renderRaw(data) {
+  const t = $('rawTable');
+  if (!t) return;
+  const rows = (data && data.rows) || [];
+  const tmp = $('dataTemp');
+  if (tmp) {
+    tmp.value = (data && data.temperature_C !== null
+                 && data.temperature_C !== undefined) ? data.temperature_C : '';
+  }
+  if (!rows.length) {
+    t.innerHTML = '<tr><td class="muted">没有数据：点「载入示例数据」，或直接在表格里输入</td></tr>';
+    return;
+  }
+  let head = '<thead><tr><th rowspan="2">组别</th><th colspan="6">m / g</th>'
+           + '<th colspan="6">B₀ / mT</th></tr><tr>';
+  head += COND_LABELS.map(x => '<th>' + x + '</th>').join('');
+  head += COND_LABELS.map(x => '<th>' + x + '</th>').join('');
+  head += '</tr></thead>';
+  const body = rows.map((r, ri) => {
+    let label = esc(r.name || '');
+    if (r.height_cm !== null && r.height_cm !== undefined) {
+      label += ' ' + r.height_cm + ' cm';
+    }
+    if (r.name === '未知样') label += '（' + (r.run || 1) + '）';
+    let tds = '<td>' + label + '</td>';
+    for (let i = 0; i < 6; i++) {
+      tds += '<td><input class="raw-input" data-r="' + ri + '" data-k="m" data-i="'
+           + i + '" value="' + esc(_cell((r.m || [])[i])) + '"></td>';
+    }
+    for (let i = 0; i < 6; i++) {
+      tds += '<td><input class="raw-input" data-r="' + ri + '" data-k="B" data-i="'
+           + i + '" value="' + esc(_cell((r.B || [])[i])) + '"></td>';
+    }
+    return '<tr>' + tds + '</tr>';
+  }).join('');
+  t.innerHTML = head + '<tbody>' + body + '</tbody>';
+  t.querySelectorAll('input.raw-input').forEach(
+    inp => inp.addEventListener('input', onRawInput));
+}
+
+function queueRecalc() {
+  clearTimeout(rawTimer);
+  rawTimer = setTimeout(async () => {
+    try {
+      const s = await api('/api/calc', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: state.data, config: readConfig() }),
+      });
+      renderState(s, false);
+      setStatus('已更新 · ' + new Date().toLocaleTimeString());
+    } catch (e) {
+      toast('计算失败：' + e.message, 6000);
+    }
+  }, 500);
+}
+
+function onRawInput(e) {
+  const inp = e.target;
+  const ri = Number(inp.dataset.r);
+  const key = inp.dataset.k;
+  const ci = Number(inp.dataset.i);
+  if (!state.data) state.data = { temperature_C: null, rows: [] };
+  if (!Array.isArray(state.data.rows)) state.data.rows = [];
+  const row = state.data.rows[ri];
+  if (!row) return;
+  if (!Array.isArray(row[key])) row[key] = [null, null, null, null, null, null];
+  const val = inp.value.trim();
+  row[key][ci] = val === '' ? null : val;
+  queueRecalc();
+}
+
+function onTempInput() {
+  if (!state.data) state.data = { temperature_C: null, rows: [] };
+  const v = ($('dataTemp').value || '').trim();
+  state.data.temperature_C = v === '' ? null : Number(v);
+  queueRecalc();
+}
+
 const CHART_HINT = {
   chi_m: '各样品摩尔磁化率横向散点；灰色点表示 χ_m < 0（反磁）',
   mu: '反磁性样品没有永久磁矩，以空心点记作 0',
@@ -131,6 +218,7 @@ function renderState(s, fill = true) {
   state.data = s.data;
   state.result = s;
   if (fill) fillConfig(state.config);
+  if (fill) renderRaw(state.data);
   $('dataFile').textContent = s.data_file || '—';
   renderSummary(s);
   renderTable(s);
@@ -211,6 +299,7 @@ async function loadFromDir(rel) {
   try {
     const s = await api('/api/state');
     renderState(s, false);
+    renderRaw(state.data);
     if (window.PcalDraft) PcalDraft.save();
     setStatus('已从 ' + rel + ' 载入');
     toast('已载入 ' + rel + '（这是磁盘上当前的数据文件）');
@@ -246,6 +335,7 @@ async function postData(data) {
     body: JSON.stringify({ data }),
   });
   renderState(s, false);
+  renderRaw(state.data);
   setStatus('数据已更新 · ' + new Date().toLocaleTimeString());
   return s;
 }
@@ -283,6 +373,7 @@ async function recalc() {
   try {
     const s = await api('/api/state');
     renderState(s, false);
+    renderRaw(state.data);
     setStatus('已重新计算 · ' + new Date().toLocaleTimeString());
     toast('计算完成');
   } catch (e) {
@@ -296,6 +387,7 @@ async function loadSample() {
   try {
     const s = await api('/api/sample', { method: 'POST' });
     renderState(s, false);
+    renderRaw(state.data);
     if (window.PcalDraft) PcalDraft.save();
     setStatus('已载入示例数据');
     toast('已载入示例数据');
@@ -482,6 +574,7 @@ function bindUI() {
   $('btnImportTable').addEventListener('click', () => $('tableInput').click());
   $('tableInput').addEventListener('change', () => importTable());
   $('chartKind').addEventListener('change', drawChart);
+  if ($('dataTemp')) $('dataTemp').addEventListener('input', onTempInput);
 }
 
 window.addEventListener('DOMContentLoaded', () => {

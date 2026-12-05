@@ -249,135 +249,331 @@ def process_sample(data, T_K, sample_name, chi_std, m_std, delta_m_std,
     }
 
 
-def process_all(data_dict):
-    """处理全部样品数据。
+# ---------------------------------------------------------------- 数据模型
+#
+# 讲义表1：每组样品在 0/3/4 A 上行，再经 4.5 A 停留后 4/3/0 A 下行，
+# 每个电流同时记 B₀ 与 m。只用上行支的 3 A、4 A 计算（下行支受磁滞影响）。
+CURRENTS = (0.0, 3.0, 4.0, 4.0, 3.0, 0.0)
+BRANCHES = ('up', 'up', 'up', 'down', 'down', 'down')
+UP_IDX = {3.0: 1, 4.0: 2}
 
-    Parameters
-    ----------
-    data_dict : dict
-        完整的实验数据，包含温度、空管、各样品数据
+ROW_SPECS = (
+    ('空管', None, 1),
+    ('莫尔盐', 5.0, 1), ('莫尔盐', 6.0, 1),
+    ('硫酸铜', 5.0, 1), ('硫酸铜', 6.0, 1),
+    ('亚铁氰化钾', 5.0, 1), ('亚铁氰化钾', 6.0, 1),
+    ('未知样', 5.0, 1), ('未知样', 5.0, 2),
+    ('未知样', 6.0, 1), ('未知样', 6.0, 2),
+)
+SAMPLE_ORDER = ('硫酸铜', '亚铁氰化钾', '未知样')
+HEIGHTS = (5.0, 6.0)
 
-    Returns
-    -------
-    dict
-        包含所有计算结果的字典
+
+def _f(v):
+    """字符串/数字 → float；空串、None、非数 → None。"""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v) if math.isfinite(v) else None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        try:
+            x = float(s)
+        except ValueError:
+            return None
+        return x if math.isfinite(x) else None
+    return None
+
+
+def _pad(seq, n=6):
+    seq = list(seq or [])[:n]
+    return [_f(x) for x in seq] + [None] * (n - len(seq))
+
+
+def default_rows():
+    """11 组空白记录（与讲义的测量组别一致）。"""
+    return [{'name': n, 'height_cm': h, 'run': r,
+             'm': [None] * 6, 'B': [None] * 6} for n, h, r in ROW_SPECS]
+
+
+def normalize(data):
+    """新旧数据都整理成 ``{'temperature_C', 'rows'}``。
+
+    旧格式（tube / mohr_salt / 各样品，各含 m_zero、m_field）按
+    「5 cm、3.00 A 上行」映射成一行；4 A 与 6 cm 留空，界面会显示「—」。
     """
-    T_C = _num(data_dict.get('temperature_C'))
+    data = data or {}
+    temp = _f(data.get('temperature_C'))
+    rows = data.get('rows')
+    if isinstance(rows, list) and rows:
+        out = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            out.append({
+                'name': str(r.get('name') or '').strip(),
+                'height_cm': _f(r.get('height_cm')),
+                'run': int(_f(r.get('run')) or 1),
+                'm': _pad(r.get('m')),
+                'B': _pad(r.get('B')),
+            })
+        res = {'temperature_C': temp, 'rows': out}
+        res.update(legacy_view(out))
+        return res
+
+    out = []
+    tube = data.get('tube') or {}
+    mohr = data.get('mohr_salt') or {}
+    out.append({'name': '空管', 'height_cm': None, 'run': 1,
+                'm': _pad([tube.get('m_zero'), tube.get('m_field')]),
+                'B': [None] * 6})
+    out.append({'name': '莫尔盐', 'height_cm': 5.0, 'run': 1,
+                'm': _pad([mohr.get('m_zero'), mohr.get('m_field')]),
+                'B': [None] * 6})
+    for name, val in data.items():
+        if name in ('temperature_C', 'tube', 'mohr_salt', 'rows'):
+            continue
+        if not isinstance(val, dict):
+            continue
+        if 'm_zero' not in val and 'm_field' not in val:
+            continue
+        out.append({'name': str(name), 'height_cm': 5.0, 'run': 1,
+                    'm': _pad([val.get('m_zero'), val.get('m_field')]),
+                    'B': [None] * 6})
+    res = {'temperature_C': temp, 'rows': out}
+    res.update(legacy_view(out))
+    return res
+
+
+def _row_delta(row):
+    """→ ({3.0: Δm, 4.0: Δm}, m₀)，Δm 用上行支减 0 A。"""
+    if not row:
+        return {}, None
+    m0 = row['m'][0]
+    return ({I: (row['m'][idx] - m0
+                 if row['m'][idx] is not None and m0 is not None else None)
+             for I, idx in UP_IDX.items()}, m0)
+
+
+def process_all(data_dict, temp_C=None):
+    """处理全部记录：逐行算 Δm，再算 3 A / 4 A 的比磁化率与摩尔磁化率。
+
+    样品必须有同高度的莫尔盐行才能标定；缺任一读数就留 None（界面印「—」）。
+    """
+    norm = normalize(data_dict)
+    T_C = _f(temp_C) if temp_C is not None else norm['temperature_C']
     T_K = T_C + 273.15 if T_C is not None else None
-
-    # 莫尔盐标样的比磁化率
     chi_std = (mohr_salt_susceptibility(T_K) if T_K is not None else None)
+    rows = norm['rows']
 
-    # 空管数据
-    tube = data_dict.get('tube') or {}
-    m_tube_zero = _num(tube.get('m_zero'))
-    m_tube_field = _num(tube.get('m_field'))
-    delta_m_tube = delta_mass(m_tube_zero, m_tube_field)
+    tube_row = next((r for r in rows if r['name'] == '空管'), None)
+    tube_delta, tube_m0 = _row_delta(tube_row)
 
-    # 莫尔盐标样
-    mohr = data_dict.get('mohr_salt') or {}
-    m_mohr_zero = _num(mohr.get('m_zero'))
-    m_mohr_field = _num(mohr.get('m_field'))
-    delta_m_mohr = delta_mass(m_mohr_zero, m_mohr_field)
+    # 标样按装样高度分开
+    standards = {}
+    for r in rows:
+        if r['name'] != '莫尔盐' or r['height_cm'] is None:
+            continue
+        d, m0 = _row_delta(r)
+        standards[r['height_cm']] = {
+            'm_net': (m0 - tube_m0 if m0 is not None and tube_m0 is not None
+                      else None),
+            'delta': d,
+        }
 
-    # 扣除空管后的标样质量变化（任一读数缺失 → None，交给「待输入」）
-    delta_m_std = (delta_m_mohr - delta_m_tube
-                   if delta_m_mohr is not None and delta_m_tube is not None
-                   else None)
-    m_std = (m_mohr_zero - m_tube_zero
-             if m_mohr_zero is not None and m_tube_zero is not None
-             else None)  # 标样的净质量
+    out_rows = []
+    for r in rows:
+        d, m0 = _row_delta(r)
+        h = r['height_cm']
+        m_net = (m0 - tube_m0 if m0 is not None and tube_m0 is not None
+                 else None)
+        item = {'name': r['name'], 'height_cm': h, 'run': r['run'],
+                'm': r['m'], 'B': r['B'], 'm0': m0, 'm_net': m_net,
+                'delta': d, 'chi_mass': {}, 'chi_m': {}, 'mu': {}, 'n': {}}
+        for I in UP_IDX:
+            ds, dt = d.get(I), tube_delta.get(I)
+            st = standards.get(h)
+            chi = None
+            if (chi_std is not None and st and ds is not None and dt is not None
+                    and st['delta'].get(I) is not None and m_net
+                    and st['m_net'] is not None):
+                chi = mass_magnetic_susceptibility(
+                    chi_std, st['m_net'], ds - dt,
+                    st['delta'][I] - dt, m_net)
+            item['chi_mass'][I] = chi
+            M = MOLAR_MASS.get(r['name'], 0)
+            if chi is not None and M > 0:
+                item['chi_m'][I] = molar_magnetic_susceptibility(chi, M)
+                item['mu'][I] = magnetic_moment(item['chi_m'][I], T_K)
+                item['n'][I] = unpaired_electrons(item['chi_m'][I], T_K)
+            else:
+                item['chi_m'][I] = None
+                item['mu'][I] = None
+                item['n'][I] = None
+        out_rows.append(item)
 
-    results = {
+    # 同一 (样品, 高度) 的平行测量取平均；未知样的两次平行在这里合并
+    by_sample = {}
+    for name in SAMPLE_ORDER:
+        heights = {}
+        for h in HEIGHTS:
+            group = [r for r in out_rows
+                     if r['name'] == name and r['height_cm'] == h]
+            if not group:
+                continue
+            if not any(v is not None for r in group for v in r['m']):
+                continue
+            avg = {'n': len(group), 'runs': [r['run'] for r in group],
+                   'chi_mass': {}, 'chi_m': {}, 'mu': {}, 'n': {},
+                   'rsd': {}}
+            for I in UP_IDX:
+                vals = [r['chi_mass'][I] for r in group
+                        if r['chi_mass'][I] is not None]
+                mean = sum(vals) / len(vals) if vals else None
+                avg['chi_mass'][I] = mean
+                if mean is not None and len(vals) > 1 and mean != 0:
+                    s = math.sqrt(sum((v - mean) ** 2 for v in vals)
+                                  / (len(vals) - 1))
+                    avg['rsd'][I] = s / abs(mean)
+                else:
+                    avg['rsd'][I] = None
+                for key in ('chi_m', 'mu', 'n'):
+                    vv = [r[key][I] for r in group if r[key][I] is not None]
+                    avg[key][I] = sum(vv) / len(vv) if vv else None
+            heights[h] = avg
+        if heights:
+            by_sample[name] = heights
+
+    # 兼容旧报告/旧接口的代表值：5 cm（缺则 6 cm）、3.00 A 上行、平行平均
+    samples = {}
+    for name in SAMPLE_ORDER:
+        hs = by_sample.get(name) or {}
+        h = 5.0 if 5.0 in hs else (6.0 if 6.0 in hs else None)
+        if h is None:
+            continue
+        a = hs[h]
+        samples[name] = {
+            'name': name,
+            'm_sample': None,
+            'delta_m': None,
+            'chi_mass': a['chi_mass'].get(3.0),
+            'chi_m': a['chi_m'].get(3.0),
+            'mu': a['mu'].get(3.0),
+            'n': a['n'].get(3.0),
+        }
+
+    return {
         'temperature_C': T_C,
         'temperature_K': T_K,
         'chi_std': chi_std,
+        'rows': out_rows,
         'tube': {
-            'm_zero': m_tube_zero,
-            'm_field': m_tube_field,
-            'delta_m': delta_m_tube,
+            'm_zero': tube_m0,
+            'm_field': (tube_row['m'][1] if tube_row else None),
+            'delta_m': tube_delta.get(3.0),
         },
         'mohr_salt': {
-            'm_zero': m_mohr_zero,
-            'm_field': m_mohr_field,
-            'delta_m': delta_m_mohr,
-            'delta_m_corrected': delta_m_std,
-            'm_net': m_std,
+            'm_zero': (standards.get(5.0, {}).get('m_net', 0) + tube_m0
+                       if standards.get(5.0, {}).get('m_net') is not None
+                       and tube_m0 is not None else None),
+            'm_field': None,
+            'delta_m': standards.get(5.0, {}).get('delta', {}).get(3.0),
+            'delta_m_corrected': None,
+            'm_net': standards.get(5.0, {}).get('m_net'),
         },
-        'samples': {},
+        'standards': standards,
+        'by_sample': by_sample,
+        'samples': samples,
     }
 
-    # 处理各个样品
-    for sample_name in ['硫酸铜', '亚铁氰化钾', '未知样']:
-        if sample_name in data_dict:
-            sample_data = data_dict[sample_name]
-            result = process_sample(
-                sample_data, T_K, sample_name, chi_std, m_std, delta_m_std,
-                m_tube_zero, delta_m_tube
-            )
-            results['samples'][sample_name] = result
 
-    return results
+def legacy_view(rows):
+    """从表 1 行派生旧接口字段（5 cm、3.00 A 上行第 1 次）。
+
+    只用于兼容旧测试/旧导出：计算一律走 ``rows``，这些字段不参与分析。
+    """
+    out = {}
+    tube = next((r for r in rows if r['name'] == '空管'), None)
+    out['tube'] = {'m_zero': _f(tube['m'][0]) if tube else None,
+                   'm_field': _f(tube['m'][1]) if tube else None}
+    mohr = next((r for r in rows
+                 if r['name'] == '莫尔盐' and r['height_cm'] == 5.0), None)
+    out['mohr_salt'] = {'m_zero': _f(mohr['m'][0]) if mohr else None,
+                        'm_field': _f(mohr['m'][1]) if mohr else None}
+    for r in rows:
+        if r['name'] in ('空管', '莫尔盐'):
+            continue
+        if r['name'] in out:
+            continue
+        if r['height_cm'] not in (None, 5.0):
+            continue
+        out[r['name']] = {'m_zero': _f(r['m'][0]), 'm_field': _f(r['m'][1])}
+    return out
 
 
 def sample_data():
-    """返回示例数据：2025 年参照报告表1 的原始称量（5 cm 装样，取上行支）。
+    """2025 年参照报告的完整表1（11 组 × 0/3/4 A 往返 × B₀/m）。
 
-    数据取自 `…\\物理化学实验\\物理化学实验\\磁化率\\2300012602-李晨曦-磁化率.pdf`
-    第 3~5 页表 1/表 2，只取「0 A → 3.00 A」的上行支（参照报告 3.1 节说明
-    下行支受磁滞影响，不能与上行支平均）。
-
-    用这套数据算出的结果应与参照报告逐位吻合：
-        χ_莫 = 4.035e-7 m³·kg⁻¹、T_b 无关、T = 21.7 ℃
-        CuSO₄·5H₂O:  χ_m = 1.80e-8 m³·mol⁻¹、μ = 1.84 μ_B、n = 1
-        K₄Fe(CN)₆·3H₂O: χ_m = −0.18e-8 m³·mol⁻¹（反磁性）
-    它也顺便满足物理判据：Cu²⁺ 是 d⁹，必有 1 个未成对电子（μ ≈ 1.73 μ_B）。
+    数据取自 `…\\磁化率\\2300012602-李晨曦-磁化率.pdf` 表1。
+    计算只用上行支的 3.00 A / 4.00 A；下行支留作对照（磁滞）。
     """
-    return {
-        'temperature_C': 21.7,          # 参照报告 3.1 节：室温 21.7 ℃
-        'tube': {                        # 空管：4.2 mT / 206.0 mT
-            'm_zero': 8.3660,
-            'm_field': 8.3654,
-        },
-        'mohr_salt': {                   # 莫尔盐 5 cm
-            'm_zero': 10.4654,
-            'm_field': 10.4905,
-        },
-        '硫酸铜': {
-            'm_zero': 10.8382,
-            'm_field': 10.8430,
-        },
-        '亚铁氰化钾': {
-            'm_zero': 10.6726,
-            'm_field': 10.6717,
-        },
-        '未知样': {
-            'm_zero': 10.4895,
-            'm_field': 10.4972,
-        },
+    raw = [
+        ('空管', None, 1,
+         ['8.3660', '8.3654', '8.3650', '8.3651', '8.3657', '8.3664'],
+         ['4.2', '206.0', '273.2', '274.3', '206.9', '4.3']),
+        ('莫尔盐', 5.0, 1,
+         ['10.4654', '10.4905', '10.5096', '10.5100', '10.4911', '10.4659'],
+         ['4.2', '206.2', '273.4', '274.3', '207.5', '4.3']),
+        ('莫尔盐', 6.0, 1,
+         ['10.9462', '10.9718', '10.9915', '10.9921', '10.9725', '10.9465'],
+         ['4.2', '205.9', '273.2', '274.2', '207.2', '4.3']),
+        ('硫酸铜', 5.0, 1,
+         ['10.8382', '10.8430', '10.8466', '10.8467', '10.8431', '10.8384'],
+         ['4.2', '206.2', '273.3', '274.2', '207.1', '4.3']),
+        ('硫酸铜', 6.0, 1,
+         ['11.4340', '11.4388', '11.4425', '11.4426', '11.4390', '11.4341'],
+         ['4.2', '206.1', '273.3', '274.4', '207.4', '4.3']),
+        ('亚铁氰化钾', 5.0, 1,
+         ['10.6726', '10.6717', '10.6710', '10.6711', '10.6718', '10.6728'],
+         ['4.2', '206.3', '273.3', '274.2', '207.1', '4.3']),
+        ('亚铁氰化钾', 6.0, 1,
+         ['11.1300', '11.1291', '11.1285', '11.1285', '11.1291', '11.1302'],
+         ['4.2', '205.9', '273.1', '274.3', '206.9', '4.3']),
+        ('未知样', 5.0, 1,
+         ['10.4895', '10.4972', '10.5029', '10.5032', '10.4973', '10.4898'],
+         ['4.2', '206.3', '273.2', '274.2', '207.2', '4.3']),
+        ('未知样', 5.0, 2,
+         ['10.4865', '10.4942', '10.5000', '10.5003', '10.4945', '10.4864'],
+         ['4.2', '206.4', '273.2', '274.2', '207.3', '4.3']),
+        ('未知样', 6.0, 1,
+         ['10.9541', '10.9622', '10.9681', '10.9684', '10.9624', '10.9543'],
+         ['4.2', '206.2', '273.3', '274.2', '206.9', '4.3']),
+        ('未知样', 6.0, 2,
+         ['10.9522', '10.9607', '10.9670', '10.9670', '10.9607', '10.9524'],
+         ['4.2', '206.3', '273.0', '274.2', '206.9', '4.3']),
+    ]
+    data = {
+        'temperature_C': 21.7,
+        'rows': [{'name': n, 'height_cm': h, 'run': r,
+                  'm': list(m), 'B': list(B)} for n, h, r, m, B in raw],
     }
+    data.update(legacy_view(data['rows']))
+    return data
 
 
 def empty_data():
-    """空数据形状（默认「待输入」状态）：键与 sample_data 一致、读数全空。
-
-    服务器在 STATE 与已保存数据文件都为空时回退到它——打开网页不再自动
-    把 2025 年参照读数当成当前数据；示例只经界面「载入示例数据」显式获取。
-    """
-    return {
-        'temperature_C': None,
-        'tube': {},
-        'mohr_salt': {},
-    }
+    """空数据形状：11 组全空，打开网页就是可填的表格。"""
+    return {'temperature_C': None, 'rows': default_rows(),
+            'tube': {}, 'mohr_salt': {}}
 
 
 def is_empty_data(data):
-    """没有任何可用称量读数即判「待输入」。"""
+    """没有任何称量读数即判「待输入」。"""
     if not isinstance(data, dict):
         return True
-    for key in ('tube', 'mohr_salt', '硫酸铜', '亚铁氰化钾', '未知样'):
-        row = data.get(key) or {}
-        if _num(row.get('m_zero')) is not None or _num(row.get('m_field')) is not None:
+    norm = normalize(data)
+    for row in norm['rows']:
+        if any(v is not None for v in row['m']):
             return False
     return True
 
@@ -391,13 +587,15 @@ if __name__ == '__main__':
     print(f"莫尔盐比磁化率: {results['chi_std']:.3e} m³·kg⁻¹")
     print()
 
-    for name, sample in results['samples'].items():
+    for name, hs in results['by_sample'].items():
         print(f"{name}:")
-        print(f"  质量: {sample['m_sample']:.4f} g")
-        print(f"  Δm: {sample['delta_m']:.4f} g")
-        print(f"  χ_mass: {sample['chi_mass']:.3e} m³·kg⁻¹")
-        if sample['chi_m'] is not None:
-            print(f"  χ_m: {sample['chi_m']:.3e} m³·mol⁻¹")
-            print(f"  μ: {sample['mu']:.3f} μ_B")
-            print(f"  n: {sample['n']:.2f}")
+        for h, a in hs.items():
+            for I in sorted(a['chi_mass']):
+                chi = a['chi_mass'][I]
+                if chi is None:
+                    continue
+                line = f"  {h:g} cm, {I:.2f} A: χ = {chi:.3e} m³·kg⁻¹"
+                if a['chi_m'].get(I) is not None:
+                    line += f"；χ_m = {a['chi_m'][I]:.3e} m³·mol⁻¹"
+                print(line)
         print()

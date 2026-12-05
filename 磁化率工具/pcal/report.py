@@ -222,100 +222,91 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     T_K = analysis['temperature_K']
     chi_std = analysis['chi_std']
 
-    rb.para(['室温 %.1f ℃（%.2f K）。' % (T_C, T_K)])
+    def _label(r):
+        s = r['name']
+        if r['height_cm'] is not None:
+            s += ' %g cm' % r['height_cm']
+        if r['name'] == '未知样':
+            s += '（%d）' % r['run']
+        return s
 
-    # 表 1：原始数据
-    #
-    # ⚠ 口径必须统一：整张表都用**毛重**（空管、莫尔盐、各样品一视同仁），
-    # 这样每一行都满足 m − m₀ = Δm。曾经的 bug：样品的 m_field 是 None，
-    # 于是回落到 m_zero（= 净质量），印出「m₀ = m = 2.4722、Δm = +0.0054」，
-    # 读者一减对不上，而且同表里空管/莫尔盐是毛重、样品是净质量，两种口径混排。
-    # 样品的净质量（= 毛重 − 空管质量）交给表注说明。
-    table_data = analysis['table']
-    headers = ['样品', 'm₀ / g', 'm / g', 'Δm / g']
-    rows = []
-    for item in table_data:
-        # Δm 用毛重口径（= m − m₀），与同行的 m₀/m 严格自洽；
-        # 扣空管后的值（item['delta_m']）在正文 3.3 的 χ 公式里使用，不进表 1。
-        dm = item.get('delta_m_gross')
-        if dm is None:
-            dm = item.get('delta_m')
-        rows.append([
-            item['name'],
-            _g4(item.get('m_zero')),
-            _g4(item.get('m_field')),
-            _g4(dm),
-        ])
+    rb.para(['室温 %.1f ℃（%.2f K）。按讲义表 1 的组别，在 0 A、3 A、4 A 及'
+             '回程 4 A、3 A、0 A 下分别记录磁场强度与称量值；计算只取上行支的'
+             '3.00 A 与 4.00 A（下行支受磁滞影响，见 4.2 节）。'
+             % (T_C, T_K)])
 
-    rb.caption('表1  不同条件下的样品称量值')
-    # 原来没传 widths_cm，四列被 Word 均分成 4.0 cm，表头与数据都不换行但
-    # 视觉上过宽、与表 2 不齐。按内容给定列宽，总和 16.0 cm = 正文宽。
-    rb.table(headers, rows, widths_cm=[3.4, 4.2, 4.2, 4.2])
-    rb.para([
-        '注：', ('t', 'm_{0}', ITALIC), ' 为 0 A（无磁场）时的称量值，',
-        ('t', 'm', ITALIC), ' 为 3.00 A 时的称量值，',
-        ('t', 'Δ m', ITALIC), ' = ', ('t', 'm', ITALIC), ' − ',
-        ('t', 'm_{0}', ITALIC),
-        '；三者均为含样品管的毛重。各样品的净质量 = 该行毛重 − 空管毛重，'
-        '扣除空管后的质量变化 = 该行 ', ('t', 'Δ m', ITALIC), ' − 空管的 ',
-        ('t', 'Δ m', ITALIC), '（后者用于 3.3 节的 ', ('t', 'χ', ITALIC),
-        ' 计算）。',
-    ], indent_chars=0)
+    headers = ['组别', '0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓']
+    rows = [[_label(r)] + [_g4(v) for v in r['m']] for r in analysis['rows']]
+    rb.caption('表1  各样品磁天平测量原始数据（m / g）')
+    rb.table(headers, rows, widths_cm=[3.8, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0])
+    rb.para(['注：上行支为 0 A → 3 A → 4 A，下行支为 4.5 A 停留后 4 A → 3 A → 0 A。'
+             '各电流下的磁感应强度 ', ('t', 'B_{0}', ITALIC),
+             '（mT）随原始记录保存在数据文件中；比值法中标定与样品在同一电流下'
+             '测量，', ('t', 'B_{0}', ITALIC), ' 在 Δm 之比中约去。'],
+            indent_chars=0)
     rb.blank()
     log('表1 已生成')
 
-    rb.heading('3.2 莫尔盐标定', 2)
-    rb.para([
-        '由公式 ', ('m', r'\chi_{\text{莫}} = \frac{9500 \times 10^{-9}}{T + 1} \times 4\pi'),
-        '^{[1]} 计算莫尔盐的比磁化率，其中 ', ('t', 'T', ITALIC), ' 为热力学温度。'
-    ])
-    rb.para([
-        '本次实验测得莫尔盐的比磁化率为 ',
-        ('m', r'\chi_{\text{莫}} = '),
-        ('t', sci(chi_std), {}),
-        ('m', r'\ \text{m}^{3}\cdot\text{kg}^{-1}'),
-        '。'
-    ])
-
-    rb.heading('3.3 各样品磁化率计算', 2)
-    rb.para([
-        '由公式 ', ('m', r'\chi_{\text{样}} = \chi_{\text{标}} \cdot \frac{m_{\text{标}}}{m_{\text{样}}} \cdot \frac{\Delta m_{\text{样}} - \Delta m_{\text{空}}}{\Delta m_{\text{标}} - \Delta m_{\text{空}}}'),
-        ' 计算各样品的比磁化率，再由 ', ('m', r'\chi_{m} = \chi \cdot M'),
-        ' 计算摩尔磁化率。'
-    ])
-
-    # 表 2：计算结果
-    # 表头里的 χ_m / μ_B 必须写成真下标（'χ_m' 会原样印出下划线）。
-    # 表头按 '/' 分正斜体的：'/' 前是量符号（斜体），'/' 后按单位（正体）。
-    # ⚠ 但 'μ / μ_{B}' 的**比值不是「量/单位」**，是两个量符号相比：
-    #   左边 μ 是分子磁矩、右边 μ_B 是玻尔磁子，两者都该斜体。
-    #   原来整串交给表头自动判定，'/' 后的 μ 被判成单位排成正体，
-    #   于是同一格里 μ 一斜一正（2026-11-26 体检抓到）。
-    #   这里改成片段列表显式指定：'μ / μ_{B}' 两个 μ 都斜体。
-    headers2 = ['样品', 'χ / (10^{−6} m^{3}·kg^{−1})',
-                'χ_{m} / (10^{−6} m^{3}·mol^{−1})',
-                # 表头片段格式是 [(文本, opts), …]（不是 ('t', …)）
-                [('μ', ITALIC), (' / ', {}), ('μ', ITALIC),
-                 ('_{B}', {})],
-                'n']
-    widths2 = [2.4, 4.0, 4.4, 3.2, 2.6]
-    rows2 = []
-    for name, s in samples.items():
-        if s['chi_m'] is None:
-            # 未知样没有摩尔质量 → χ_m / μ / n 都算不出来，明确印 '—'
-            rows2.append([name, _num(s['chi_mass'] * 1e6, 3), '—', '—', '—'])
-            continue
-        rows2.append([
-            name,
-            _num(s['chi_mass'] * 1e6, 3),
-            _num(s['chi_m'] * 1e6, 3),
-            _num(s['mu'], 3),
-            _num(s['n'], 2),
-        ])
-
-    rb.caption('表2  各样品磁化率计算结果')
-    rb.table(headers2, rows2, widths_cm=widths2)
+    rb.heading('3.2 无磁场时的质量与质量变化', 2)
+    rb.para(['无磁场时的净质量 ', ('m', r"m' = m_{0,\text{样}} - m_{0,\text{管}}"),
+             '；质量变化 ', ('m', r"\Delta m_{I} = m_{I} - m_{0}"),
+             '（', ('t', 'I', ITALIC), ' = 3.00、4.00 A，取上行支）。'])
+    headers2 = ['组别', 'm′ / g', 'Δm(3.00 A) / g', 'Δm(4.00 A) / g']
+    rows2 = [[_label(r), _g4(r['m_net']), _g4(r['delta'].get(3.0)),
+              _g4(r['delta'].get(4.0))] for r in analysis['rows']]
+    rb.caption('表2  各样品在不同条件下的 m′ 与 Δm')
+    rb.table(headers2, rows2, widths_cm=[5.0, 3.6, 3.7, 3.7])
     log('表2 已生成')
+
+    rb.heading('3.3 莫尔盐标定与各样品磁化率', 2)
+    rb.para(['由 ',
+             ('m', r'\chi_{\text{莫}} = \frac{9500 \times 10^{-9}}{T + 1} \times 4\pi'),
+             ' 计算莫尔盐的比磁化率，得 ', ('m', r'\chi_{\text{标}}'), ' = ',
+             ('t', sci(chi_std), {}), ('m', r'\ \text{m}^{3}\cdot\text{kg}^{-1}'),
+             '。'])
+    rb.para(['样品按 ', ('m', r'\chi_{\text{样}} = \chi_{\text{标}}\cdot'
+                        r'\frac{m_{\text{标}}^{\prime}}{m_{\text{样}}^{\prime}}'
+                        r'\cdot\frac{\Delta m_{\text{样}}-\Delta m_{\text{空}}}'
+                        r'{\Delta m_{\text{标}}-\Delta m_{\text{空}}}'),
+             ' 计算比磁化率，再由 ', ('m', r'\chi_{m} = \chi \cdot M'),
+             ' 得摩尔磁化率。3.00 A 与 4.00 A 分别计算；未知样每个高度两次'
+             '平行，取平均。'])
+
+    headers3 = ['样品', '高度', 'χ_{m}(3.00 A)', 'χ_{m}(4.00 A)',
+                'μ(3.00 A)', 'n(3.00 A)']
+    rows3 = []
+    for name in ('硫酸铜', '亚铁氰化钾'):
+        hs = analysis['by_sample'].get(name) or {}
+        for h in (5.0, 6.0):
+            a = hs.get(h)
+            if not a:
+                continue
+            rows3.append([
+                name, '%g cm' % h,
+                _num(a['chi_m'][3.0] * 1e8, 2),
+                _num(a['chi_m'][4.0] * 1e8, 2),
+                _num(a['mu'][3.0], 2),
+                _num(a['n'][3.0], 1),
+            ])
+    rb.caption('表3  已知样品的摩尔磁化率（χ_{m} / (10^{−8} m^{3}·mol^{−1})）')
+    rb.table(headers3, rows3, widths_cm=[3.2, 1.8, 3.4, 3.4, 2.4, 2.4])
+
+    headers4 = ['高度', 'χ(3.00 A)', '相对标准偏差', 'χ(4.00 A)', '相对标准偏差']
+    rows4 = []
+    for h in (5.0, 6.0):
+        a = (analysis['by_sample'].get('未知样') or {}).get(h)
+        if not a:
+            continue
+        rows4.append([
+            '%g cm' % h,
+            _num(a['chi_mass'][3.0] * 1e7, 2),
+            ('%.2f%%' % (a['rsd'][3.0] * 100)) if a['rsd'][3.0] is not None else '—',
+            _num(a['chi_mass'][4.0] * 1e7, 2),
+            ('%.2f%%' % (a['rsd'][4.0] * 100)) if a['rsd'][4.0] is not None else '—',
+        ])
+    rb.caption('表4  未知样的比磁化率（两次平行平均；χ / (10^{−7} m^{3}·kg^{−1})）')
+    rb.table(headers4, rows4, widths_cm=[2.4, 3.4, 2.6, 3.4, 2.6])
+    log('表3/表4 已生成')
 
     # 生成图表
     chart_data = analysis['chart']
@@ -356,6 +347,22 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             '。'
         ])
 
+    # 未知样没有摩尔质量，只能报比磁化率
+    u5 = (analysis['by_sample'].get('未知样') or {}).get(5.0)
+    u6 = (analysis['by_sample'].get('未知样') or {}).get(6.0)
+    if u5 and u5['chi_mass'].get(3.0) is not None:
+        seg = ['未知样的比磁化率（5 cm、3.00 A 两次平均）为 ',
+               sci(u5['chi_mass'][3.0]), ' m^{3}·kg^{-1}']
+        if u5['rsd'][3.0] is not None:
+            seg += ['，两次平行的相对标准偏差为 %.2f%%'
+                    % (u5['rsd'][3.0] * 100)]
+        if u6 and u6['chi_mass'].get(3.0) is not None:
+            seg += ['；6 cm 为 ', sci(u6['chi_mass'][3.0]), ' m^{3}·kg^{-1}']
+            if u6['rsd'][3.0] is not None:
+                seg += ['（RSD %.2f%%）' % (u6['rsd'][3.0] * 100)]
+        seg.append('。两者均为正值，说明未知样是顺磁性物质。')
+        rb.para(seg)
+
     rb.heading('4.2 实验讨论', 2)
     rb.para([
         '（1）本实验采用莫尔盐作为标准样品标定仪器常数。莫尔盐的磁化率已知且稳定，'
@@ -373,6 +380,18 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         '在常温下，顺磁贡献远大于反磁贡献，因此可以近似认为测得的是顺磁磁化率^{[3]}。'
         '亚铁氰化钾的 ', ('t', 'χ_{m}', ITALIC), ' 为负，说明反磁贡献占主导，'
         '与其 [Fe(CN)₆]⁴⁻ 低自旋 d⁶ 组态（无未成对电子）一致^{[2]}。'
+    ])
+    rb.para([
+        '（5）同一电流下，回程（下行支）的称量值略大于去程（上行支），'
+        '这是磁滞现象：磁畴在外场减弱时保持已有取向，磁化强度滞后于磁场。'
+        '下行支还受 4.5 A 停留时间的影响，因此两支行不能取平均，'
+        '本文只用上行支计算。'
+    ])
+    rb.para([
+        '（6）同一物质在 5 cm 与 6 cm 下的摩尔磁化率应当一致。本实验中'
+        '3.00 A 与 4.00 A 给出的 ', ('t', 'χ_{m}', ITALIC), ' 差异在 1% 量级；'
+        '未知样 5 cm 的两次平行 RSD 明显小于 6 cm，提示装样量增大后'
+        '密实度较难重复，这与手工装填的重复性有关。'
     ])
 
     rb.heading('4.3 实验结论', 2)

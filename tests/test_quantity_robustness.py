@@ -245,15 +245,16 @@ class MagneticSampleCountTests(unittest.TestCase):
         self.base = self.mag.sample_data()
 
     def test_sample_count_matches_output(self):
-        meta = {'temperature_C', 'tube', 'mohr_salt'}
-        samples = [k for k in self.base if k not in meta]
-        for n in (0, 1, 2, len(samples)):
-            data = {k: self.base[k] for k in meta if k in self.base}
-            for s in samples[:n]:
-                data[s] = self.base[s]
-            an = self.mag.process_all(data)
-            got = an.get('samples') or {}
-            self.assertEqual(len(got), n, '%d 个样品 → 输出行数不对' % n)
+        """讲义表 1 固定 11 组；去掉某样品的所有行后，输出里也不该再有它。"""
+        an = self.mag.process_all(self.base)
+        self.assertEqual(len(an['rows']), 11)
+        self.assertEqual(set(an['samples']),
+                         {'硫酸铜', '亚铁氰化钾', '未知样'})
+        d = dict(self.base)
+        d['rows'] = [r for r in self.base['rows']
+                     if r['name'] != '亚铁氰化钾']
+        an2 = self.mag.process_all(d)
+        self.assertNotIn('亚铁氰化钾', an2['samples'])
 
     def test_diamagnetic_mu_is_none_not_nan(self):
         """反磁性样品（亚铁氰化钾）没有永久磁矩：μ 应为 None，不是 nan。"""
