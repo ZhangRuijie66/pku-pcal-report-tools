@@ -1126,8 +1126,9 @@ def _sec_error_budget(rb, an):
              '(HAc) → 逐瓶 ', ('t', 'α', ITALIC), ' → 逐瓶 ',
              ('t', 'K^{⊖}', ITALIC), ' → 求平均），重算 ',
              ('t', 'K^{⊖}', ITALIC),
-             ' 的变化量，得到表10。每一项都是“只扰动该项、其余不动”的单次'
-             '重算，与正文的计算共用同一套函数，因此不存在另一套口径。'])
+             ' 的变化量，得到表10。每一项都是“只扰动该项、其余不动”的'
+             '重算（逐瓶独立项按单瓶扰动的平方和合成），与正文的计算共用'
+             '同一套函数，因此不存在另一套口径。'])
     _NAME = {'fit': ('拟合误差', '各物种 ', None),
              'conc': ('溶液浓度', '母液标定 + 容量瓶定容', None),
              'read': ('电导率读数', '说明书量程分辨力（末位取 2）', None),
@@ -1147,9 +1148,12 @@ def _sec_error_budget(rb, an):
              widths_cm=[3.6, 1.8, 4.0, 3.4])
     rb.para(['表中“共同”指该项对各瓶同向作用（如拟合误差、母液浓度），'
              '它不会因多测几瓶而减小；“独立”指逐瓶独立的随机项（如读数末位、'
-             '逐瓶移液），取平均后按 1/√n 下降。最后一列是方差占比'
+             '逐瓶移液），单瓶扰动的平方和合成后按 1/√n 下降。最后一列是方差占比'
              '（平方后归一），所以几项相加可以超过 100%，这是独立误差按'
              '平方和合成的直接结果，不是算错。'])
+    rb.para(['独立项只对 HAc 的五个瓶计：拟合项是三条强电解质 5 点残差的 '
+             'A 类估计，那三组溶液的逐瓶制备、读数与温度散布已经包含在'
+             '拟合标准误里；再单列一次就等于同一误差算两遍。'])
 
     # ---- 4.2.3 逐项讨论（顺序由数据决定，不预设）
     rb.heading('4.2.3 主要来源的机理', 3)
@@ -1206,18 +1210,20 @@ def _sec_error_budget(rb, an):
                  '这与读数、移液这类逐瓶随机的项性质不同。'])
 
     if conc is not None:
-        rb.para(['%s溶液浓度（%.2f%%，占 %.0f%% 的方差）。本项包含两部分：'
-                 '母液本身浓度的不确定度（按 %.1f%% 估计，母液由老师配制标定，'
-                 '学生不参与）与 %.0f mL 容量瓶的定容允差（±%.2f mL）。'
-                 '两者合成 ' % (_CN.get(rank.get('conc', 9), ''), conc['pct'],
-                                conc['share'], eb['stock_rel'],
-                                eb['flask_ml'], eb['flask_tol_ml']),
+        rb.para(['%s溶液浓度（%.2f%%，占 %.0f%% 的方差）。母液由老师配制标定，'
+                 '学生不参与，按 %.1f%% 估计。强电解质只计这一项——瓶间的'
+                 '定容误差已经含在三者的拟合残差里，再单列一次会重复；'
+                 'HAc 不参与拟合，母液与 %.0f mL 容量瓶的定容允差'
+                 '（±%.2f mL）都计入，合成 '
+                 % (_CN.get(rank.get('conc', 9), ''), conc['pct'],
+                    conc['share'], eb['stock_rel'],
+                    eb['flask_ml'], eb['flask_tol_ml']),
                  ('t', 'u(c)/c', ITALIC), ' = ',
                  ('t', '%.3f%%' % (np.sqrt((eb['stock_rel'] / 100.0) ** 2
                                            + (eb['flask_tol_ml'] / np.sqrt(3.0)
                                               / eb['flask_ml']) ** 2) * 100), {}),
-                 '。逐物种分别计算后按独立量合成——不同物种的母液是各自配制的，'
-                 '其浓度误差互不相关，不能假定它们同向抵消。'])
+                 '。不同物种的母液各自配制，其浓度误差互不相关，按独立量合成，'
+                 '不能假定它们同向抵消。'])
         rb.para(['值得注意：如果假设四个物种的母液同时同向偏同样的比例，'
                  '对 K 的影响反而接近于零（因为 ',
                  ('t', 'Λ_{m}', ITALIC), ' 与 ', ('t', 'Λ_{m}^{∞}', ITALIC),
@@ -1226,25 +1232,29 @@ def _sec_error_budget(rb, an):
                  '相关”时才成立，而实际上它们是四次独立的称量与定容。'
                  '按独立处理才是正确口径，也是本项排到第二位的原因。'])
 
-    if read is not None:
+    def _p_read():
         rb.para(['%s电导率读数（%.2f%%）。读数末位按量程分档取 2，逐瓶 '
                  % (_CN.get(rank.get('read', 9), ''), read['pct']),
                  ('t', 'σ_{κ}/κ', ITALIC),
                  ' %s' % _read_span(an),
                  ' 不等——低浓度瓶的 ', ('t', 'κ', ITALIC),
-                 ' 绝对值小，同样的'
-                 '仪器分辨力带来更大的相对误差。再经 ',
-                 ('t', '2+r', {}), ' 放大后进入 ', ('t', 'K', ITALIC), '。'])
+                 ' 绝对值小，同样的仪器分辨力带来更大的相对误差。再经 ',
+                 ('t', '2+r', {}), ' 放大后进入 ', ('t', 'K', ITALIC),
+                 '；五瓶独立，按平方和合成。'])
 
-    if pip is not None:
-        rb.para(['%s移液管允差（%.2f%%）。按讲义配制表的量取体积，逐瓶取'
-                 '“能放出该体积的最小标称规格”的允差（GB/T 12807 A 类）。'
-                 '这一项本身不大，但 0.5 mL 那一档的相对允差已达 1.15%%，'
+    def _p_pip():
+        _wr = max((conduct.pipette_for(v)[1] / conduct._TOL_DIVISOR / v
+                   for v in conduct._PREP_VOLUMES.get('HAc', []) if v > 0),
+                  default=float('nan'))
+        rb.para(['%s移液管允差（%.2f%%）。只对 HAc 的五个瓶计——强电解质瓶的'
+                 '移液误差已在拟合残差里。按讲义配制表的量取体积，逐瓶取'
+                 '“能放出该体积的最小标称规格”的允差（GB/T 12807 A 类），'
+                 '五瓶平方和合成。0.5 mL 那一档的相对允差已达 %.2f%%，'
                  '是全组最大——低浓度瓶的配制精度天然最差，'
                  '这也是浓度档位不宜再往下取的原因之一。'
-                 % (_CN.get(rank.get('pip', 9), ''), pip['pct'])])
+                 % (_CN.get(rank.get('pip', 9), ''), pip['pct'], _wr * 100)])
 
-    if comp is not None:
+    def _p_comp():
         rb.para(['%s温度补偿（%.2f%%）。这一项的结果需要解释，因为它与直觉相反。'
                  % (_CN.get(rank.get('comp', 9), ''), comp['pct'])])
         if eb.get('comp_cancel'):
@@ -1278,15 +1288,29 @@ def _sec_error_budget(rb, an):
                      '说明各物种的补偿残差不满足同源条件，需要单独核对'
                      '补偿系数的设置。' % comp['pct']])
 
-    if fluct is not None:
+    def _p_fluct():
         # ⚠ `%` 只作用于紧邻的字符串字面量：把它写在片段列表的中间会导致
         # "not all arguments converted"。先算成变量再插进列表。
+        _res = abs(conduct.species_temp_coeff('HAc')
+                   - float(eb['compensation']))
         _fl = ('%s温度波动（%.2f%%）。恒温槽波动按 ±%.1f K 估计。'
-               '与温度补偿同理，瓶间同步的波动大部分抵消，留下的是逐瓶的'
-               '随机部分，故量级远小于按 2+r 直接估算的结果。'
+               '仪器已按 %.2f %%/℃ 自动补偿，随机波动只留下补偿后的残差'
+               '（HAc 的温度系数为 %.2f %%/℃，每 K 只剩约 %.2f%%）；'
+               '只对 HAc 逐瓶计，强电解质部分已含在拟合残差中。'
+               '五瓶平方和合成后量级很小。'
                % (_CN.get(rank.get('fluct', 9), ''), fluct['pct'],
-                  conduct.TEMP_FLUCT_K))
+                  conduct.TEMP_FLUCT_K, float(eb['compensation']),
+                  conduct.species_temp_coeff('HAc'), _res))
         rb.para([_fl])
+
+    # 顺序与表10 的排序一致：名次由数据决定，不能写死段落先后
+    _blocks = []
+    for _k, _fn, _t in (('read', _p_read, read), ('pip', _p_pip, pip),
+                        ('comp', _p_comp, comp), ('fluct', _p_fluct, fluct)):
+        if _t is not None:
+            _blocks.append((_k, _fn))
+    for _k, _fn in sorted(_blocks, key=lambda kv: rank.get(kv[0], 99)):
+        _fn()
 
     # ---- 4.2.4 合成与判断
     rb.heading('4.2.4 合成不确定度与系统偏差', 3)

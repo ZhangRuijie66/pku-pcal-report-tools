@@ -864,6 +864,19 @@ def error_budget(tables, fits, lam_inf, sigma_lam_inf, combo,
         terms.append(dict(key=key, name=name, value=abs(float(value)),
                           kind=kind, detail=detail))
 
+    def _rss_bottles(per_bottle):
+        """逐瓶独立项：单瓶扰动的平方和（每个扰动已含 1/n 平均）。
+
+        不能把所有瓶一起施加：那样得到的是一阶线性叠加，等价于假定
+        所有瓶同向犯错。独立随机误差应按方差相加，即 √Σd_i²。
+        """
+        ds = []
+        for p in per_bottle:
+            d = _budget_forward(tables, combo, per_bottle=[p], kappa_w=kappa_w)
+            if np.isfinite(d):
+                ds.append(d)
+        return float(np.sqrt(sum(x * x for x in ds))) if ds else float('nan')
+
     # ---- (1) 拟合误差 Λ∞(HAc)
     # 每个物种的 Λ∞ 标准误按其自身相对大小扰动该物种的 κ（等价于扰动 Λ∞_s），
     # 再 RSS。这样权重、符号、瓶数全部由前向模型负责。
@@ -919,65 +932,65 @@ def error_budget(tables, fits, lam_inf, sigma_lam_inf, combo,
         lam_comp_pct = max(abs(eps[k]) for k in STRONG_SPECIES
                            if k in eps) * 100 if eps else float('nan')
 
-        # 温度波动：逐瓶独立
+        # 温度波动：只对 HAc 逐瓶计（强电解质的已含在拟合残差内）
         b_h = species_temp_coeff('HAc')
         if np.isfinite(b_h):
-            u = t_fluct * b_h / 100.0
+            # 仪器按 compensation 做线性补偿，随机波动只留下 (β−β_comp)·δT
+            u = t_fluct * (b_h - float(compensation)) / 100.0
             per = [('HAc', i, u) for i in range(len(tables['HAc']))]
-            # 强电解质也随温度漂，一并计入（它们进 Λ∞）
-            for k in order:
-                bk = species_temp_coeff(k)
-                if np.isfinite(bk):
-                    per.extend((k, i, t_fluct * bk / 100.0)
-                               for i in range(len(tables.get(k) or [])))
-            d = _budget_forward(tables, combo, per_bottle=per, kappa_w=kappa_w)
+            d = _rss_bottles(per)
             add('fluct', '温度波动', d, 'independent',
-                '恒温槽波动 ±%.1f K，按各物种 β 折算为 κ 的随机波动，逐瓶独立'
-                % t_fluct)
+                '恒温槽波动 ±%.1f K；仪器已按 %.2f %%/℃ 补偿，只留下 '
+                '(β−β_comp)·δT 的残差，逐瓶平方和合成。强电解质的温度波动'
+                '已含在拟合残差中，不重复计入'
+                % (t_fluct, float(compensation)))
 
-    # ---- (3) 溶液浓度（母液标定 + 容量瓶定容）：同一物种内为共同项
+    # ---- (3) 溶液浓度：强电解质只计母液；HAc 另计容量瓶
+    # 强电解质的瓶间定容误差已体现在拟合残差里（A 类估计），再计一次会重复；
+    # 母液浓度是整条线共同的乘性偏差，残差看不见，必须单列。
+    u_stock = stock_rel / 100.0
     u_flask = flask_tol / _TOL_DIVISOR / flask
-    u_conc = float(np.sqrt((stock_rel / 100.0) ** 2 + u_flask ** 2))
+    u_conc_h = float(np.sqrt(u_stock ** 2 + u_flask ** 2))
     parts = []
     for k in SPECIES_ORDER:
-        d = _budget_forward(tables, combo, per_species={k: u_conc},
+        eps = u_conc_h if k == 'HAc' else u_stock
+        d = _budget_forward(tables, combo, per_species={k: eps},
                             kappa_w=kappa_w)
         if np.isfinite(d):
             parts.append(d)
     if parts:
         add('conc', '溶液浓度', float(np.sqrt(sum(x ** 2 for x in parts))),
             'common',
-            '母液 %.1f%%（估计值）+ 容量瓶 %.0f mL 允差 ±%.2f mL → '
-            'u(c)/c = %.3f%%；实际偏 f 倍时测到的 κ 也同比例偏大、而程序用的是'
-            '名义 c，故按「κ 偏 f」传入'
-            % (stock_rel, flask, flask_tol, u_conc * 100))
+            '母液 %.1f%%（估计值）对所有物种为共同项；HAc 不参与拟合，'
+            '另加 %.0f mL 容量瓶允差 ±%.2f mL（u(c)/c = %.3f%%）。'
+            '强电解质只计母液：瓶间定容误差已在拟合残差内'
+            % (stock_rel, flask, flask_tol, u_conc_h * 100))
 
-    # ---- (4) 移液管允差：逐瓶独立
-    per = []
+    # ---- (4) 移液管允差：只对 HAc 逐瓶计（强电解质已在拟合残差内）
     detail = []
+    per = []
     vols = {}
-    for k in SPECIES_ORDER:
-        for j, v_ml in enumerate(_PREP_VOLUMES.get(k, [])):
-            if v_ml <= 0:
-                continue
-            nom, tol = pipette_for(v_ml)
-            u_rel = tol / _TOL_DIVISOR / v_ml
-            vols[(k, j)] = dict(volume_ml=v_ml, nominal_ml=nom,
+    n_h = len(tables.get('HAc') or [])
+    for j, v_ml in enumerate(_PREP_VOLUMES.get('HAc', [])[:n_h]):
+        if v_ml <= 0:
+            continue
+        nom, tol = pipette_for(v_ml)
+        u_rel = tol / _TOL_DIVISOR / v_ml
+        vols[('HAc', j)] = dict(volume_ml=v_ml, nominal_ml=nom,
                                 tol_ml=tol, u_rel=u_rel)
-            detail.append((k, j, v_ml, nom, tol, u_rel))
-        if k in tables and len(_PREP_VOLUMES.get(k, [])) == len(tables[k]):
-            per.extend((k, i, vols[(k, i)]['u_rel'])
-                       for i in range(len(tables[k])))
+        detail.append((j, v_ml, nom, tol, u_rel))
+        per.append(('HAc', j, u_rel))
     if per:
-        d = _budget_forward(tables, combo, per_bottle=per, kappa_w=kappa_w)
-        worst = max(detail, key=lambda t: t[5]) if detail else None
+        d = _rss_bottles(per)
+        worst = max(detail, key=lambda t: t[4]) if detail else None
         add('pip', '移液管允差', d, 'independent',
-            '按讲义配制表的量取体积逐瓶取「能放出该体积的最小标称规格」的允差'
-            '（GB/T 12807 A 类）；最大一项为量取 %.1f mL 用 %.1f mL 管'
-            '（±%.3f mL，u = %.2f%%）'
-            % (worst[2], worst[3], worst[4], worst[5] * 100) if worst else '')
+            '只对 HAc 的五瓶计（强电解质瓶的移液误差已含在拟合残差中）；'
+            '按「能放出该体积的最小标称规格」取 GB/T 12807 A 类允差，'
+            '最大一项为量取 %.1f mL 用 %.1f mL 管（±%.3f mL，u = %.2f%%），'
+            '五瓶平方和合成'
+            % (worst[1], worst[2], worst[3], worst[4] * 100) if worst else '')
 
-    # ---- (5) 电导率读数：逐瓶独立
+    # ---- (5) 电导率读数：只对 HAc 逐瓶计
     per = []
     ur = []
     for i, r in enumerate(tables['HAc']):
@@ -986,10 +999,11 @@ def error_budget(tables, fits, lam_inf, sigma_lam_inf, combo,
             per.append(('HAc', i, sk / r['kappa_corr']))
             ur.append(sk / r['kappa_corr'])
     if per:
-        d = _budget_forward(tables, combo, per_bottle=per, kappa_w=kappa_w)
+        d = _rss_bottles(per)
         add('read', '电导率读数', d, 'independent',
             '读数末位取 2（末位由量程分档决定，与记录几位小数无关），'
-            '逐瓶 σ_κ/κ = %.2f%%~%.2f%%' % (min(ur) * 100, max(ur) * 100))
+            '逐瓶 σ_κ/κ = %.2f%%~%.2f%%，五瓶平方和合成'
+            % (min(ur) * 100, max(ur) * 100))
 
     # ---- 合成
     total = float(np.sqrt(sum(t['value'] ** 2 for t in terms))) if terms else float('nan')

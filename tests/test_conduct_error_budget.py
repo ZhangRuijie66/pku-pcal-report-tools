@@ -90,35 +90,50 @@ class BudgetTermTests(_Base):
             self.assertIn(k, keys, '缺误差来源 %s' % k)
 
     def test_read_term_matches_chain(self):
-        """电导率读数项 = 逐瓶 σ_κ/κ 全同向扰动时的整链变化（RSS）。"""
+        """电导率读数项 = 逐瓶单瓶扰动的平方和（独立随机项按方差合成）。"""
         eb = self.budget()
         got = next(t['value'] for t in eb['terms'] if t['key'] == 'read')
-        delta = {}
-        for i, r in enumerate(self.an.tables['HAc']):
-            delta[('HAc', i)] = 1 + r['sigma_kappa'] / r['kappa_corr']
         K0 = self.k_of()
-        K1 = self.k_of(delta)
-        want = abs((K1 - K0) / K0)
+        parts = []
+        for i, r in enumerate(self.an.tables['HAc']):
+            K1 = self.k_of({('HAc', i): 1 + r['sigma_kappa'] / r['kappa_corr']})
+            parts.append(abs((K1 - K0) / K0))
+        want = math.sqrt(sum(p * p for p in parts))
         self.assertAlmostEqual(got, want, places=9,
-                               msg='读数项 %.6f%% 与整链 %.6f%% 不符'
+                               msg='读数项 %.6f%% 与逐瓶平方和 %.6f%% 不符'
                                    % (got * 100, want * 100))
 
     def test_pipette_term_matches_chain(self):
-        """移液管项 = 全部瓶同向取最大允差时的整链变化（RSS）。"""
+        """移液管项 = HAc 五瓶单瓶扰动的平方和（强电解质已在拟合残差内）。"""
         eb = self.budget()
         got = next(t['value'] for t in eb['terms'] if t['key'] == 'pip')
-        delta = {}
-        for sp in self.conduct.SPECIES_ORDER:
-            vols = self.conduct._PREP_VOLUMES.get(sp, [])
-            n = len(self.an.data['solutions'][sp]['conc'])
-            for i, v in enumerate(vols[:n]):
-                _nom, tol = self.conduct.pipette_for(v)
-                delta[(sp, i)] = 1 + tol / math.sqrt(3.0) / v
         K0 = self.k_of()
-        K1 = self.k_of(delta)
-        want = abs((K1 - K0) / K0)
+        parts = []
+        vols = self.conduct._PREP_VOLUMES.get('HAc', [])
+        for i, v in enumerate(vols[:len(self.an.tables['HAc'])]):
+            _nom, tol = self.conduct.pipette_for(v)
+            K1 = self.k_of({('HAc', i): 1 + tol / math.sqrt(3.0) / v})
+            parts.append(abs((K1 - K0) / K0))
+        want = math.sqrt(sum(p * p for p in parts))
         self.assertAlmostEqual(got, want, places=9,
-                               msg='移液管项 %.6f%% 与整链 %.6f%% 不符'
+                               msg='移液管项 %.6f%% 与逐瓶平方和 %.6f%% 不符'
+                                   % (got * 100, want * 100))
+
+    def test_fluctuation_term_uses_compensated_residual(self):
+        """温度波动 = HAc 单瓶 (β−β_comp)·δT 的平方和，不是 β·δT。"""
+        eb = self.budget()
+        got = next(t['value'] for t in eb['terms'] if t['key'] == 'fluct')
+        K0 = self.k_of()
+        b = self.conduct.species_temp_coeff('HAc')
+        comp = float(self.conduct._deep_default()['compensation'])
+        u = self.conduct.TEMP_FLUCT_K * (b - comp) / 100.0
+        parts = []
+        for i in range(len(self.an.tables['HAc'])):
+            K1 = self.k_of({('HAc', i): 1 + u})
+            parts.append(abs((K1 - K0) / K0))
+        want = math.sqrt(sum(p * p for p in parts))
+        self.assertAlmostEqual(got, want, places=9,
+                               msg='温度波动项 %.6f%% 与补偿后平方和 %.6f%% 不符'
                                    % (got * 100, want * 100))
 
     def test_temperature_compensation_cancels_in_K(self):
