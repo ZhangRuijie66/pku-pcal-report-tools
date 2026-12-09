@@ -304,6 +304,49 @@ def normalize_data(data):
     return out
 
 
+def display_shape(data):
+    """把「当前数据」补成示例的行列规模，**只补形状、不补任何数值**。
+
+    用途：旧版落过盘的数据文件里 solutions 是空列表、C′样/m_w 只有 1 格，
+    直接显示就看不出「五组溶液、每个量测两次」该有的行数与格子。
+    只在服务器给界面回显当前数据时调用；
+    计算内核 :func:`normalize_data` 与导出/回读表**仍按真实形状**，
+    不然平行次数由表头读回的口径会被假格子带偏。
+    """
+    shell = skeleton()
+    out = dict(data or {})
+    n_cells = len(shell['solutions'][0]['c_sample'])
+
+    def pad_cells(row):
+        row = dict(row or {})
+        cs = row.get('c_sample')
+        if cs is None:
+            row['c_sample'] = list(shell['solutions'][0]['c_sample'])
+        elif isinstance(cs, (list, tuple)) and len(cs) < n_cells:
+            row['c_sample'] = list(cs) + [None] * (n_cells - len(cs))
+        return row
+
+    sols = [pad_cells(r) for r in (out.get('solutions') or [])]
+    while len(sols) < len(shell['solutions']):
+        sols.append(dict(shell['solutions'][len(sols)]))
+    out['solutions'] = sols
+    for key in ('c_empty',):
+        v = out.get(key)
+        if v is None:
+            out[key] = list(shell[key])
+        elif isinstance(v, (list, tuple)) and len(v) < len(shell[key]):
+            out[key] = list(v) + [None] * (len(shell[key]) - len(v))
+    for key in ('cyclo', 'pycno'):
+        blk = dict(out.get(key) or {})
+        sub = 'c_sample' if key == 'cyclo' else 'mw'
+        v = blk.get(sub)
+        want = shell[key][sub]
+        if v is None:
+            blk[sub] = list(want)
+        elif isinstance(v, (list, tuple)) and len(v) < len(want):
+            blk[sub] = list(v) + [None] * (len(want) - len(v))
+        out[key] = blk
+    return out
 # ---------------------------------------------------------------- 数据解析
 def parse_numeric_rows(text):
     """从粘贴的文本里读数值行：逗号/制表符/空白分隔都认。"""

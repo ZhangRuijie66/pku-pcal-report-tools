@@ -124,13 +124,16 @@ function fillData(d) {
   const cy = DATA.cyclo || {};
   $('rho_cyc').value = g(cy.rho);
   const cc = cy.c_sample || [];
-  $('c_cyc').value = g(cc[0]);
+  $('c_cyc_0').value = g(cc[0]);
+  $('c_cyc_1').value = g(cc[1]);
   const bu = DATA.butanol || {};
   $('rho_but').value = g(bu.rho_de45);
   $('n_but').value = g(bu.n);
   const py = DATA.pycno || {};
   $('m0').value = g(py.m0);
-  $('mw').value = (py.mw && py.mw[0] != null) ? py.mw[0] : '';
+  const mw = py.mw || [];
+  $('mw_0').value = g(mw[0]);
+  $('mw_1').value = g(mw[1]);
   $('mB').value = g(py.mB);
   renderSolutions();
 }
@@ -155,9 +158,11 @@ function readData() {
   const d = {
     T: gnum('T'),
     c_empty: [gnum('c_empty_0'), gnum('c_empty_1')],
-    cyclo: { rho: gnum('rho_cyc'), c_sample: [gnum('c_cyc')] },
+    cyclo: { rho: gnum('rho_cyc'),
+             c_sample: [gnum('c_cyc_0'), gnum('c_cyc_1')] },
     butanol: { rho_de45: gnum('rho_but'), n: gnum('n_but') },
-    pycno: { m0: gnum('m0'), mw: [gnum('mw')], mB: gnum('mB') },
+    pycno: { m0: gnum('m0'), mw: [gnum('mw_0'), gnum('mw_1')],
+             mB: gnum('mB') },
     solutions,
   };
   return d;

@@ -351,7 +351,13 @@ class DipoleDefaultDataTests(unittest.TestCase):
                          s['warnings'])
 
     def test_saved_partial_json_is_not_padded_with_sample(self):
-        """存过一半的 JSON：读回来仍是那半份，缺的字段不被示例补齐。"""
+        """存过一半的 JSON：读回来仍是那半份，缺的字段不被示例补齐。
+
+        2026-12-09 起界面回显会**只补形状不补数值**（空行/空格子按示例规模铺，
+        看得出「五组溶液、每个量测两次」），所以这里断言的是
+        「补出来的格子必须是 None」，而不是「格子数量必须原样为 0」。
+        计算内核与导出表仍按真实形状走（见 DipoleKernelTests 的 normalize 用例）。
+        """
         saved = {'T': 23.5, 'c_empty': [], 'solutions': [],
                  'cyclo': {'c_sample': [], 'rho': None},
                  'butanol': {'rho_de45': None, 'n': None},
@@ -361,8 +367,16 @@ class DipoleDefaultDataTests(unittest.TestCase):
         code, s = self.get_json('/api/state')
         self.assertEqual(code, 200)
         self.assertAlmostEqual(s['data']['T'], 23.5, places=6)
-        self.assertEqual(s['data']['cyclo']['c_sample'], [])
-        self.assertEqual(s['data']['solutions'], [])
+        cyc = s['data']['cyclo']['c_sample']
+        self.assertTrue(len(cyc) >= 1 and all(v is None for v in cyc), cyc)
+        sols = s['data']['solutions']
+        self.assertTrue(all(r['m1'] is None and r['m2'] is None
+                            and r['rho'] is None
+                            and all(v is None for v in (r['c_sample'] or []))
+                            for r in sols), sols)
+        # 内核口径没变：normalize_data 不会替空列表编出行数
+        self.assertEqual(self.dip.normalize_data(saved)['solutions'], [])
+        self.assertEqual(self.dip.normalize_data(saved)['cyclo']['c_sample'], [])
         # 只有温度 → 依然算不出 μ，但温度本身不许被 20.7 顶掉
         self.assertIsNone(s['result']['mu'])
 

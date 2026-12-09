@@ -144,7 +144,10 @@ def _current_data():
     path = _data_path()
     if os.path.exists(path):
         try:
-            return _normalize_data(load_data(path))
+            # 回显给界面时补成示例的行列规模（只补空位，不补数值）：
+            # 旧数据文件里 solutions 可能是空列表、C′样/m_w 只有 1 格，
+            # 不补就看不出「五组溶液、每个量测两次」该有几行几格。
+            return dipole.display_shape(_normalize_data(load_data(path)))
         except (OSError, ValueError):
             pass
     # 没有已保存数据文件 → **空数据**（键与示例齐全、同行列规模，读数全空：
