@@ -8,7 +8,8 @@
 「回读后重算的 μ 等最终量」双重比对。
 
 用例覆盖：
-  · 数量：浓度组 3 / 8、平行读数 1 / 4、C′空 / m_w 三个标量列表；
+  · 数量：浓度组 3 / 8、平行电容读数 1 / 4、平行密度读数 1 / 2、
+    C′空 / m_w 三个标量列表；
   · 口径：换算值（x、ε、「结果」表）不当实测回读；缺失项沿用当前值并告警；
   · 路径：文件名不带后缀、工作表被改名、课程表/坏文件明确报错并指路入口；
   · 端点：/api/export_data → /api/import_table 走真 HTTP（127.0.0.1:0 用完即关），
@@ -92,7 +93,8 @@ class DataTableRoundTripTests(unittest.TestCase):
         for i in range(len(base), n):
             s = copy.deepcopy(base[i % len(base)])
             s['m1'] = round(s['m1'] + 0.13 * (i + 1), 3)
-            s['rho'] = round(s['rho'] + 0.00002 * (i + 1), 6)
+            # ρ 现在是平行读数列表：新组按位加增量，保持列表形状
+            s['rho'] = [round(v + 0.00002 * (i + 1), 6) for v in s['rho']]
             s['c_sample'] = [round(v + 0.05 * (i + 1), 2) for v in s['c_sample']]
             out.append(s)
         return out
@@ -104,6 +106,20 @@ class DataTableRoundTripTests(unittest.TestCase):
             while len(cs) < k:
                 cs.append(round(cs[-1] + 0.01, 3))
             s['c_sample'] = cs[:k]
+        return d
+
+    def _parallel_rho(self, d, k):
+        """把**密度**平行读数改成 k 次：环己烷、正丁醇 ρ(DE45)、每组溶液都算。
+        多了截尾、少了按 +0.00001 递增补齐（6 位小数内导出/回读逐位无损）。"""
+        def scale(vals):
+            vals = list(vals or [])
+            while len(vals) < k:
+                vals.append(round(vals[-1] + 0.00001, 6))
+            return vals[:k]
+        d['cyclo']['rho'] = scale(d['cyclo']['rho'])
+        d['butanol']['rho_de45'] = scale(d['butanol']['rho_de45'])
+        for s in d['solutions']:
+            s['rho'] = scale(s['rho'])
         return d
 
     def _an(self, data, cfg):
@@ -229,6 +245,61 @@ class DataTableRoundTripTests(unittest.TestCase):
             self.assertEqual(res['info']['repeat']['solutions'], k, 'k=%d' % k)
             for s in res['data']['solutions']:
                 self.assertEqual(len(s['c_sample']), k, 'k=%d' % k)
+
+    def test_density_readings_roundtrip(self):
+        """密度是平行读数（2026-12-09 口径）：1 / 2 次读数都按表头数字还原成
+        同长度列表，xlsx 与 csv 都逐字段无损；1 次读数的表与旧版单列 ρ 同形。"""
+        for k in (1, 2):
+            data = self._parallel_rho(self._data(), k)
+            headers = self.exportdata.solution_headers(
+                self._an(data, self._cfg()))
+            rho_cols = [h for h in headers if h.startswith('ρ')]
+            self.assertEqual(
+                rho_cols,
+                ['ρ /(g·cm⁻³)'] if k == 1
+                else ['ρ%d /(g·cm⁻³)' % (j + 1) for j in range(k)], 'k=%d' % k)
+            for fmt in ('xlsx', 'csv'):
+                label = 'k=%d %s' % (k, fmt)
+                an1, an2, res = self._roundtrip(data, self._cfg(), fmt)
+                self._assert_inputs_identical(self.dipole.normalize_data(data),
+                                              res['data'], label)
+                d = res['data']
+                self.assertEqual(d['cyclo']['rho'],
+                                 self.dipole.normalize_data(data)['cyclo']['rho'],
+                                 '%s 环己烷ρ 列表长度' % label)
+                self.assertEqual(len(d['butanol']['rho_de45']), k,
+                                 '%s 正丁醇ρ 列表长度' % label)
+                for s in d['solutions']:
+                    self.assertEqual(len(s['rho']), k, '%s 每组 ρ 读数个数' % label)
+                self.assertEqual(res['info']['repeat']['rho'], k, label)
+                self.assertEqual(an2['mu'], an1['mu'], '%s μ 逐位' % label)
+
+    def test_old_single_value_density_still_reads(self):
+        """向后兼容：旧版导出（说明表 ρ 是单个数字、溶液表只有一列 ρ）
+        必须照样读回，且读回来是**长度 1 的列表**、数值不丢。"""
+        import openpyxl
+        data, cfg = self._data(), self._cfg()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'old.xlsx'
+            self.exportdata.write(self._an(data, cfg), str(src), 'xlsx')
+            # 手动把 ρ 列表退化回旧版形态：说明表两行写成单个数字，
+            # 溶液表本来就是单列 ρ（k=1 的导出与旧版同形），不用动。
+            wb = openpyxl.load_workbook(str(src))
+            ws = wb['说明']
+            for row in range(2, ws.max_row + 1):
+                label = str(ws.cell(row=row, column=1).value or '')
+                if label.startswith('环己烷 ρ') or label.startswith('正丁醇 ρ'):
+                    cell = ws.cell(row=row, column=2)
+                    cell.value = float(str(cell.value))
+            wb.save(str(src))
+            res = self.importdata.read('old.xlsx', src.read_bytes(),
+                                       self.dipole.normalize_data(data))
+        self.assertEqual(res['data']['cyclo']['rho'], [0.77845])
+        self.assertEqual(res['data']['butanol']['rho_de45'], [0.80955])
+        for s in res['data']['solutions']:
+            self.assertIsInstance(s['rho'], list)
+            self.assertEqual(len(s['rho']), 1)
+            self.assertIsNotNone(s['rho'][0])
 
     # ------------------------------------------------------------ 口径
     def test_derived_columns_not_reimported(self):

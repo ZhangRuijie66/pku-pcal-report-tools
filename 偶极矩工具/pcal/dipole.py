@@ -49,6 +49,13 @@ def water_density(t_c):
             + p[4] * t ** 4 + p[5] * t ** 5)
 
 
+def _any_num(vals):
+    """这组读数里是否有任何一个能解析成数字（数组/标量都吃）。"""
+    if not isinstance(vals, (list, tuple)):
+        return _num(vals) is not None
+    return any(_num(v) is not None for v in vals)
+
+
 def _mean(vals):
     vals = [float(v) for v in (vals or []) if v not in (None, '')]
     return float(np.mean(vals)) if vals else None
@@ -99,20 +106,20 @@ def sample_data():
     return {
         'T': 20.7,
         'c_empty': [4.05, 4.05],
-        'cyclo': {'c_sample': [6.51, 6.51], 'rho': 0.77845},
+        'cyclo': {'c_sample': [6.51, 6.51], 'rho': [0.77845]},
         'solutions': [
             {'m1': 0.496, 'm2': 11.488, 'c_sample': [6.70, 6.70],
-             'rho': 0.77875},
+             'rho': [0.77875]},
             {'m1': 0.804, 'm2': 11.501, 'c_sample': [6.87, 6.87],
-             'rho': 0.77920},
+             'rho': [0.77920]},
             {'m1': 1.018, 'm2': 11.508, 'c_sample': [7.00, 7.00],
-             'rho': 0.77953},
+             'rho': [0.77953]},
             {'m1': 1.225, 'm2': 11.507, 'c_sample': [7.14, 7.14],
-             'rho': 0.77987},
+             'rho': [0.77987]},
             {'m1': 1.534, 'm2': 11.526, 'c_sample': [7.36, 7.36],
-             'rho': 0.78042},
+             'rho': [0.78042]},
         ],
-        'butanol': {'rho_de45': 0.80955, 'n': 1.3988},
+        'butanol': {'rho_de45': [0.80955], 'n': 1.3988},
         'pycno': {'m0': 20.486, 'mw': [25.555, 25.555], 'mB': 24.598},
     }
 
@@ -158,6 +165,17 @@ def _div(num_, den):
 
 
 # ---------------------------------------------------------------- 空数据
+#: 平行读数默认格子数：电容与密度都是测两次（2026-12-09 用户口径）。
+REP_CELLS = {'c_sample': 2, 'rho': 2, 'c_empty': 2, 'mw': 2}
+
+
+def _pad_to(vals, n):
+    """把一组读数补到 n 格：已有的原样保留，缺的补 None（只补形状不补数值）。"""
+    got = list(vals) if isinstance(vals, (list, tuple)) else ([] if vals is None
+                                                             else [vals])
+    return got + [None] * (n - len(got)) if len(got) < n else got
+
+
 def skeleton(template=None):
     """把一份数据换成同形状的「空壳」：行数、平行读数个数保持不变，
     所有数值置 None（字符串置 ''）。
@@ -193,8 +211,23 @@ def empty_data():
     ``sample_data()``，于是网页一打开就把 2025 年那批示例读数显示成自己的
     数据，没留神就导出 → 报告里全是别人的数（见 server._current_data）。
     示例现在只能由界面上的「载入示例数据」（``GET /api/sample``）显式载入。
+
+    平行读数格子一律铺到 :data:`REP_CELLS`（电容、密度都是测两次）。
     """
-    return skeleton()
+    data = skeleton()
+    for row in data['solutions']:
+        row['rho'] = _pad_to(row['rho'], REP_CELLS['rho'])
+    data['cyclo']['rho'] = _pad_to(data['cyclo']['rho'], REP_CELLS['rho'])
+    data['butanol']['rho_de45'] = _pad_to(data['butanol']['rho_de45'],
+                                          REP_CELLS['rho'])
+    for key in ('c_empty',):
+        data[key] = _pad_to(data[key], REP_CELLS[key])
+    data['cyclo']['c_sample'] = _pad_to(data['cyclo']['c_sample'],
+                                        REP_CELLS['c_sample'])
+    data['pycno']['mw'] = _pad_to(data['pycno']['mw'], REP_CELLS['mw'])
+    for row in data['solutions']:
+        row['c_sample'] = _pad_to(row['c_sample'], REP_CELLS['c_sample'])
+    return data
 
 
 def _row_has_reading(row):
@@ -204,7 +237,9 @@ def _row_has_reading(row):
     「读数不全 / 拟合退化」这类噪声（与双液系同口径，2026-12）。
     """
     row = row or {}
-    if any(_num(row.get(k)) is not None for k in ('m1', 'm2', 'rho')):
+    if any(_num(row.get(k)) is not None for k in ('m1', 'm2')):
+        return True
+    if _any_num(row.get('rho')):      # ρ 现在是平行读数数组
         return True
     return any(_num(v) is not None for v in (row.get('c_sample') or []))
 
@@ -227,16 +262,17 @@ def is_empty_data(data):
     if _num(data.get('T')) is not None or any_num(data.get('c_empty')):
         return False
     cyc = data.get('cyclo') or {}
-    if any_num(cyc.get('c_sample')) or _num(cyc.get('rho')) is not None:
+    if _any_num(cyc.get('c_sample')) or _any_num(cyc.get('rho')):
         return False
     for s in (data.get('solutions') or []):
         s = s or {}
-        if any(_num(s.get(k)) is not None for k in ('m1', 'm2', 'rho')):
+        if (any(_num(s.get(k)) is not None for k in ('m1', 'm2'))
+                or _any_num(s.get('rho'))):
             return False
         if any_num(s.get('c_sample')):
             return False
     but = data.get('butanol') or {}
-    if (_num(but.get('rho_de45')) is not None
+    if (_any_num(but.get('rho_de45'))
             or _num(but.get('n')) is not None):
         return False
     py = data.get('pycno') or {}
@@ -269,21 +305,31 @@ def normalize_data(data):
     shell = skeleton()
     out = {}
 
-    def arr(vals, default):
-        """平行读数数组：逐位解析，空位保留 None；键缺失才按空壳补格子。"""
+    def arr(vals, default, min_cells=None):
+        """平行读数数组：逐位解析，空位保留 None；键缺失才按空壳补格子。
+
+        ``min_cells``：一个读数都没有时至少铺这么多个**空格子**
+        （密度与电容一样都是测两次，界面得有地方填）。
+        已经填了读数的列表**长度不变**，不往里面塞假格子。
+        """
         if vals is None:
-            return list(default)
-        if isinstance(vals, (list, tuple)):
-            return [_num(v) for v in vals]
-        one = _num(vals)          # 旧数据里的标量读数：包成一格
-        return [one] if one is not None else []
+            base = list(default)
+        elif isinstance(vals, (list, tuple)):
+            base = [_num(v) for v in vals]
+        else:
+            one = _num(vals)      # 旧数据里的标量读数：包成一格
+            base = [one] if one is not None else []
+        if min_cells and not any(v is not None for v in base):
+            base = base + [None] * (min_cells - len(base))
+        return base
 
     out['T'] = _num(data.get('T'))
     out['c_empty'] = arr(data.get('c_empty'), shell['c_empty'])
     cyc = data.get('cyclo') or {}
     out['cyclo'] = {'c_sample': arr(cyc.get('c_sample'),
                                     shell['cyclo']['c_sample']),
-                    'rho': _num(cyc.get('rho'))}
+                    'rho': arr(cyc.get('rho'), shell['cyclo']['rho'],
+                               REP_CELLS['rho'])}
     src_sols = (data.get('solutions') if data.get('solutions') is not None
                 else shell['solutions'])
     sols = []
@@ -292,10 +338,14 @@ def normalize_data(data):
         sols.append({'m1': _num(s.get('m1')), 'm2': _num(s.get('m2')),
                      'c_sample': arr(s.get('c_sample'),
                                      shell['solutions'][0]['c_sample']),
-                     'rho': _num(s.get('rho'))})
+                     'rho': arr(s.get('rho'),
+                                shell['solutions'][0]['rho'],
+                                REP_CELLS['rho'])})
     out['solutions'] = sols
     but = data.get('butanol') or {}
-    out['butanol'] = {'rho_de45': _num(but.get('rho_de45')),
+    out['butanol'] = {'rho_de45': arr(but.get('rho_de45'),
+                                      shell['butanol']['rho_de45'],
+                                      REP_CELLS['rho']),
                       'n': _num(but.get('n'))}
     py = data.get('pycno') or {}
     out['pycno'] = {'m0': _num(py.get('m0')),
@@ -307,6 +357,11 @@ def normalize_data(data):
 def display_shape(data):
     """把「当前数据」补成示例的行列规模，**只补形状、不补任何数值**。
 
+    格子数按 :data:`REP_CELLS`（电容/密度各 2 格）铺，但**只在整个键缺失时补**；
+    已经给了读数的列表保持原样（示例数据只有 1 个密度读数就还是 1 个），
+    这样 `display_shape(sample_data()) == sample_data()` 恒成立，
+    界面那边照样按 REP_CELLS 渲染空格子，填完才变成 2 个读数。
+
     用途：旧版落过盘的数据文件里 solutions 是空列表、C′样/m_w 只有 1 格，
     直接显示就看不出「五组溶液、每个量测两次」该有的行数与格子。
     只在服务器给界面回显当前数据时调用；
@@ -315,38 +370,39 @@ def display_shape(data):
     """
     shell = skeleton()
     out = dict(data or {})
-    n_cells = len(shell['solutions'][0]['c_sample'])
+    def pad_list(vals, key):
+        """按 REP_CELLS[key] 铺空格子，但**不动任何已填的读数**：
+        键缺失、或只是 normalize 留下的「单个空格子」时补齐；
+        真的填过东西（有数字，或给了 2 个及以上格子）就原样保留，
+        这样 display_shape(sample_data()) == sample_data() 恒成立。"""
+        got = ([] if vals is None else
+               list(vals) if isinstance(vals, (list, tuple)) else [vals])
+        if any(v is not None for v in got) or len(got) >= REP_CELLS[key]:
+            return got
+        return [None] * REP_CELLS[key]
 
-    def pad_cells(row):
-        row = dict(row or {})
-        cs = row.get('c_sample')
-        if cs is None:
-            row['c_sample'] = list(shell['solutions'][0]['c_sample'])
-        elif isinstance(cs, (list, tuple)) and len(cs) < n_cells:
-            row['c_sample'] = list(cs) + [None] * (n_cells - len(cs))
-        return row
-
-    sols = [pad_cells(r) for r in (out.get('solutions') or [])]
+    sols = []
+    for r in (out.get('solutions') or []):
+        r = dict(r or {})
+        r['c_sample'] = pad_list(r.get('c_sample'), 'c_sample')
+        r['rho'] = pad_list(r.get('rho'), 'rho')
+        sols.append(r)
     while len(sols) < len(shell['solutions']):
         sols.append(dict(shell['solutions'][len(sols)]))
     out['solutions'] = sols
-    for key in ('c_empty',):
-        v = out.get(key)
-        if v is None:
-            out[key] = list(shell[key])
-        elif isinstance(v, (list, tuple)) and len(v) < len(shell[key]):
-            out[key] = list(v) + [None] * (len(shell[key]) - len(v))
-    for key in ('cyclo', 'pycno'):
+    out['c_empty'] = pad_list(out.get('c_empty'), 'c_empty')
+    for key, subs in (('cyclo', ('c_sample', 'rho')),
+                      ('butanol', ('rho_de45',)),
+                      ('pycno', ('mw',))):
         blk = dict(out.get(key) or {})
-        sub = 'c_sample' if key == 'cyclo' else 'mw'
-        v = blk.get(sub)
-        want = shell[key][sub]
-        if v is None:
-            blk[sub] = list(want)
-        elif isinstance(v, (list, tuple)) and len(v) < len(want):
-            blk[sub] = list(v) + [None] * (len(want) - len(v))
+        for sub in subs:
+            blk[sub] = pad_list(blk.get(sub),
+                                'rho' if sub.startswith('rho') else
+                                ('c_sample' if sub == 'c_sample' else 'mw'))
         out[key] = blk
     return out
+
+
 # ---------------------------------------------------------------- 数据解析
 def parse_numeric_rows(text):
     """从粘贴的文本里读数值行：逗号/制表符/空白分隔都认。"""
@@ -484,7 +540,8 @@ def analyze(data, cfg=None):
     c_first = None
     for i, s in enumerate(data['solutions'], 1):
         c_mean = _mean(s['c_sample'])
-        m1, m2, rho = s['m1'], s['m2'], s['rho']
+        m1, m2 = s['m1'], s['m2']
+        rho = _mean(s['rho'])      # 密度也是平行读数，取平均后进 ρ–x 拟合
         filled = _row_has_reading(s)
         n_filled += 1 if filled else 0
         complete = None not in (m1, m2, rho, c_mean) and (
@@ -519,7 +576,7 @@ def analyze(data, cfg=None):
     mB, m0 = _f(py['mB']), _f(py['m0'])
     mw = _f(_mean(py['mw']))
     rhoB_pyc = _div(mB - m0, mw - m0) * rho_w
-    rhoB_de45 = _f(data['butanol']['rho_de45'])
+    rhoB_de45 = _f(_mean(data['butanol']['rho_de45']))
     E_r_pyc = _div(rhoB_pyc - rhoB_de45, rhoB_de45) * 100.0
 
     # ---- A、B、C 与 P̄₂^∞
@@ -654,7 +711,7 @@ def analyze(data, cfg=None):
         'T_c': T_c, 'T_K': T_K, 'M1': M1, 'M2': M2,
         'eps_cyc': eps_cyc,
         'c_empty': c_empty, 'c_cyc': c_cyc,
-        'rho_cyc_measured': data['cyclo']['rho'],
+        'rho_cyc_measured': _mean(data['cyclo']['rho']),
         'C0': C0, 'C_dist': C_dist,
         'solutions': sols,
         'eps_fit': eps_fit, 'rho_fit': rho_fit,

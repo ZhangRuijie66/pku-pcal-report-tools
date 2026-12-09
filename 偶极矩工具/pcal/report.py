@@ -347,17 +347,61 @@ def _sec_eps(rb, r, png_eps):
 
 
 # ---------------------------------------------------------------- 3.3 密度
+def _rho_readings(v):
+    """把一组密度读数取成列表：None → []；标量（旧数据）→ 长度 1 的列表。"""
+    if v is None:
+        return []
+    return list(v) if isinstance(v, (list, tuple)) else [v]
+
+
 def _sec_rho(rb, r, png_rho):
     rb.heading('3.3 密度的数据处理', 2)
     rb.heading('3.3.1 密度计测量结果', 3)
-    rb.para('DE45 型数字密度计测量的原始数据如表4所示，每组溶液平行测量两次'
-            '（两次结果相同，取平均值参与后续计算）。')
-    rows = [[str(s['no']), k(s['rho'], 5)] for s in _filled_sols(r)]
-    rows.append(['环己烷', k(r['rho_cyc_measured'], 5)])
-    rows.append(['正丁醇', k(r['rhoB_de45'], 5)])
-    rb.caption('表4  DE45 型密度计测量原始数据')
-    rb.table(['编号', 'ρ / (g·cm^{-3})'], rows,
-             widths_cm=[2.6, 4.0], keep_together=False)
+    # 密度与电容同为平行读数（2026-12-09 口径）：server 导出报告时会把
+    # 原始读数挂在 analysis['inputs'] 上（exportdata.attach）；拿不到
+    # inputs（run.py --test 等直接调 analyze 的路径）就退回旧的单列均值表。
+    inp = r.get('inputs') or {}
+    inp_sols = inp.get('solutions') or []
+    sols = _filled_sols(r)
+    readings = {}
+    for s in sols:
+        i = int(s.get('no', 1)) - 1
+        readings[s.get('no')] = _rho_readings(
+            (inp_sols[i].get('rho') if 0 <= i < len(inp_sols) else None))
+    cyc_rho = _rho_readings((inp.get('cyclo') or {}).get('rho'))
+    but_rho = _rho_readings((inp.get('butanol') or {}).get('rho_de45'))
+    nrep = max([len(v) for v in list(readings.values())
+                + [cyc_rho, but_rho]] + [1])
+    if nrep <= 1:
+        rb.para('DE45 型数字密度计测量的原始数据如表4所示，每组溶液平行测量两次'
+                '（两次结果相同，取平均值参与后续计算）。')
+        rows = [[str(s['no']), k(s['rho'], 5)] for s in sols]
+        rows.append(['环己烷', k(r['rho_cyc_measured'], 5)])
+        rows.append(['正丁醇', k(r['rhoB_de45'], 5)])
+        rb.caption('表4  DE45 型密度计测量原始数据')
+        rb.table(['编号', 'ρ / (g·cm^{-3})'], rows,
+                 widths_cm=[2.6, 4.0], keep_together=False)
+    else:
+        rb.para('DE45 型数字密度计测量的原始数据如表4所示，每组溶液平行测量'
+                '%d 次，取平均值参与后续计算（未读满的格子以“—”表示）。'
+                % nrep)
+
+        def row_of(label, vals, mean):
+            vals = list(vals or [])
+            vals += [None] * (nrep - len(vals))
+            return [label] + [k(v, 5) if v is not None else '—'
+                              for v in vals[:nrep]] + [k(mean, 5)]
+
+        rows = [row_of(str(s['no']), readings.get(s['no']), s['rho'])
+                for s in sols]
+        rows.append(row_of('环己烷', cyc_rho, r['rho_cyc_measured']))
+        rows.append(row_of('正丁醇', but_rho, r['rhoB_de45']))
+        headers = (['编号']
+                   + ['ρ_{%d} / (g·cm^{-3})' % (j + 1) for j in range(nrep)]
+                   + ['平均 / (g·cm^{-3})'])
+        rb.caption('表4  DE45 型密度计测量原始数据')
+        rb.table(headers, rows, widths_cm=[2.6] + [2.9] * nrep + [3.2],
+                 keep_together=False)
 
     rb.heading(['3.3.2 ', ('t', 'ρ', ITALIC), '–', ('t', 'x', ITALIC),
                 ' 拟合'], 3)

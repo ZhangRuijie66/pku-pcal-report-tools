@@ -7,17 +7,20 @@
 
 三条设计口径（与表面吸附 importdata 一致，按偶极矩数据模型适配）：
 
-1. **列数不写死**：`C′样1…C′样n` 的 n 从**表头里的数字**读出来，浓度点也按
-   行数读——平行次数、组数都不假定是 2 / 5。偶极矩的 config 里**没有**
-   平行次数这一项（内核只用均值，见 dipole.analyze），所以次数只决定读几列、
-   记进 info，不回填 config；
+1. **列数不写死**：`C′样1…C′样n` 与 `ρ₁…ρm` 的次数都从**表头里的数字**读出来，
+   浓度点也按行数读——平行次数、组数都不假定是 2 / 5。密度自 2026-12-09
+   起与电容一样是平行读数数组：只读 1 次时导出/回读都是单列 `ρ`（旧版
+   导出表原样兼容，读回来是长度 1 的列表）；读 2 次就是 `ρ₁`、`ρ₂` 两列。
+   偶极矩的 config 里**没有**平行次数这一项（内核只用均值，见 dipole.analyze），
+   所以次数只决定读几列、记进 info，不回填 config；
 2. **只认导出格式，不认识就报错**：表头/工作表对不上就抛带「认识哪些列名」
    与「该走哪个入口」的错误，绝不「差不多就填」——静默填错的数据比缺数据
    难发现得多。课程发的「数据处理2.xlsx」请走 **/api/import**（导入原始
    处理表），本模块只认**本工具「导出数据表」按钮**导出的文件（/api/import_table）；
 3. **换算值不当实测**：溶液数据里的 x、ε 两列和整张「结果」表都是派生量，
    回读时一律**不回填**，由内核从 m₁/m₂/C′/ρ 重算；否则改一个电容读数后
-   报告里 ε、P̄₂^∞、μ 会与实测脱节。
+   报告里 ε、P̄₂^∞、μ 会与实测脱节。密度（ρ）与电容同属**实测**，
+   每一次读数都必须原样带回（列表，不折叠成均值）。
 
 归属口径（放错边会静默不生效，见 server._coerce 的白名单）：
   · config：封面字段 + 处理参数（analysis.default_config 里的键）；
@@ -86,6 +89,13 @@ def _num(v):
     except ValueError:
         return None
     return val if math.isfinite(val) else None
+
+
+def _as_list(v):
+    """读数兜底：列表原样；单个标量（旧版导出）包成长度 1 的列表；None → []。"""
+    if v is None:
+        return []
+    return list(v) if isinstance(v, (list, tuple)) else [v]
 
 
 def _split_readings(raw):
@@ -198,9 +208,9 @@ _INFO_MAP = {
     '原子极化度占比': ('cfg', 'P_atom_frac', 'num'),
     '实验温度t': ('data', ('T',), 'num'),
     "c'空": ('data', ('c_empty',), 'list'),
-    '环己烷ρ': ('data', ('cyclo', 'rho'), 'num'),
+    '环己烷ρ': ('data', ('cyclo', 'rho'), 'list'),
     "环己烷c'样": ('data', ('cyclo', 'c_sample'), 'list'),
-    '正丁醇ρ(de45)': ('data', ('butanol', 'rho_de45'), 'num'),
+    '正丁醇ρ(de45)': ('data', ('butanol', 'rho_de45'), 'list'),
     '正丁醇n_d': ('data', ('butanol', 'n'), 'num'),
     '比重瓶m0': ('data', ('pycno', 'm0'), 'num'),
     '比重瓶m_w(水)': ('data', ('pycno', 'mw'), 'list'),
@@ -294,11 +304,13 @@ def _parse_info(grid, cfg, data_patch, found):
 
 # ---------------------------------------------------------------- 溶液数据表
 def _column_roles(headers):
-    """表头 → 列角色。平行列 `c'样k` 的 k **就是读数序号**，不写死 2。
+    """表头 → 列角色。平行列 `c'样k` / `ρk` 的 k **就是读数序号**，不写死 2。
 
+    旧版导出表只有一列不带序号的 `ρ`：按「第 1 个密度读数」收，读回来
+    是长度 1 的列表（向后兼容，口径 1+2）。
     x（算出）/ ε（算出）两列是换算值，故意不认（口径 3）。
     """
-    roles = {'m1': None, 'm2': None, 'rho': None, 'cs': []}
+    roles = {'m1': None, 'm2': None, 'rho': [], 'cs': []}
     for j, raw in enumerate(headers):
         key = _head_key(raw)
         if not key:
@@ -307,20 +319,28 @@ def _column_roles(headers):
         if m:
             roles['cs'].append((int(m.group(1)), j))
             continue
+        m = re.match(r"^ρ(\d+)$", key)
+        if m:
+            roles['rho'].append((int(m.group(1)), j))
+            continue
+        if key == 'ρ':                       # 单列 ρ = 第 1 个密度读数
+            if not any(k == 1 for k, _ in roles['rho']):
+                roles['rho'].append((1, j))
+            continue
         if key == 'm1' and roles['m1'] is None:
             roles['m1'] = j
             continue
         if key == 'm2' and roles['m2'] is None:
             roles['m2'] = j
             continue
-        if key == 'ρ' and roles['rho'] is None:
-            roles['rho'] = j
     roles['cs'].sort()
+    roles['rho'].sort()
     return roles
 
 
 _SHEET_COLUMNS = ('#', 'm₁ /g', 'm₂ /g', 'C′样1…C′样n /pF（n 由表头数字决定）',
-                  'ρ /(g·cm⁻³)', 'x（算出）/ε（算出）为换算列，回读不取')
+                  'ρ /(g·cm⁻³) 或 ρ₁…ρm（m 由表头数字决定，旧版单列 ρ 兼容）',
+                  'x（算出）/ε（算出）为换算列，回读不取')
 
 
 def _trim(values):
@@ -332,18 +352,21 @@ def _trim(values):
 
 
 def _finish_solution(no_row, s, warnings, label):
-    """一行/一组溶液读数：m₁/m₂/ρ/C′样 必须齐全，缺了**跳过并告警**。
+    """一行/一组溶液读数：m₁/m₂/ρ 读数列表/C′样 必须齐全，缺了**跳过并告警**。
 
     偶极矩内核要求四点齐全才算一个浓度点。normalize_data 现在不会拿示例值
     补残缺行（缺的就是 None），但残缺行仍会留在表里、只是不进拟合，
     并额外报一句「读数不全」——回读时直接把这种行跳掉更干脆。
+    ρ 是平行读数**列表**（与 C′样 同口径）：至少要有一个数字才算填过密度。
     """
     cs = _trim(s.get('c_sample') or [])
-    if None in (s.get('m1'), s.get('m2'), s.get('rho')) or not cs:
+    rho = _trim(_as_list(s.get('rho')))
+    if None in (s.get('m1'), s.get('m2')) or not cs \
+            or not any(v is not None for v in rho):
         warnings.append('%s：缺少 m₁/m₂/ρ 或任何 C′样读数，该行已跳过'
                         '（偶极矩内核要求四点齐全）' % label)
         return None
-    return {'m1': s['m1'], 'm2': s['m2'], 'c_sample': cs, 'rho': s['rho']}
+    return {'m1': s['m1'], 'm2': s['m2'], 'c_sample': cs, 'rho': rho}
 
 
 def _parse_solutions(grid, warnings):
@@ -352,7 +375,7 @@ def _parse_solutions(grid, warnings):
     headers = grid[0]
     roles = _column_roles(headers)
     if roles['m1'] is None or roles['m2'] is None or not roles['cs'] \
-            or roles['rho'] is None:
+            or not roles['rho']:
         raise ImportDataError(
             '「%s」表里找不到 m₁/m₂/C′样/ρ 列（认识的列名：%s）；实际表头：%s。%s'
             % (SHEET_SOLUTIONS, '、'.join(_SHEET_COLUMNS),
@@ -365,12 +388,15 @@ def _parse_solutions(grid, warnings):
         def get(j):
             return _num(raw[j]) if j is not None and j < len(raw) else None
 
-        s = {'m1': get(roles['m1']), 'm2': get(roles['m2']), 'rho': get(roles['rho'])}
+        s = {'m1': get(roles['m1']), 'm2': get(roles['m2'])}
         cs = [get(j) for _, j in roles['cs']]
         # 中间缺读数的按 None 洞处理：_finish_solution 判为读数不全都跳过？
         # 不会——先裁中间洞以外只剩尾部才致命；这里保持与导出一致：读数逐个收，
         # 空的跳过（例如只做了 1 次平行而表头有 2 列）。
         s['c_sample'] = [v for v in cs if v is not None]
+        # 密度与电容同为平行读数：按表头序号**逐位收**成列表（尾部空格由
+        # _finish_solution 裁掉），单列 ρ 的旧表读回来就是长度 1 的列表。
+        s['rho'] = [get(j) for _, j in roles['rho']]
         done = _finish_solution(k, s, warnings, '溶液数据第 %d 行' % k)
         if done:
             rows.append(done)
@@ -413,14 +439,26 @@ def _read_csv(raw, cfg, data_patch, found, warnings):
             colkey = _head_key(r[2]) if len(r) > 2 else ''
             val = _num(r[3]) if len(r) > 3 else None
             m = re.match(r"^c'?样(\d+)$", colkey)
+            mr = re.match(r"^ρ(\d*)$", colkey)
             if m:
                 if val is not None:
                     lst = sols.setdefault(no, {}).setdefault('c_sample', [])
                     while len(lst) < int(m.group(1)) - 1:
                         lst.append(None)            # 保持序号位
                     lst.append(val)
-            elif colkey in ('m1', 'm2', 'ρ'):
-                field = {'m1': 'm1', 'm2': 'm2', 'ρ': 'rho'}[colkey]
+            elif mr:
+                # 密度与 C′样 同口径：按表头序号逐位收（单列 ρ = 第 1 次读数）
+                idx = int(mr.group(1)) if mr.group(1) else 1
+                if val is not None:
+                    lst = sols.setdefault(no, {}).setdefault('rho', [])
+                    while len(lst) < idx - 1:
+                        lst.append(None)            # 保持序号位
+                    if len(lst) == idx - 1:
+                        lst.append(val)
+                    else:
+                        lst[idx - 1] = val
+            elif colkey in ('m1', 'm2'):
+                field = {'m1': 'm1', 'm2': 'm2'}[colkey]
                 if val is not None:
                     sols[no] = sols.get(no, {})
                     sols[no][field] = val
@@ -516,8 +554,13 @@ def read(name, raw, base_data=None):
     info = dict(sheets=sheets, format=fmt,
                 counts={'solutions': len(sols)},
                 repeat={'solutions': max([len(s['c_sample']) for s in sols] + [0]),
+                        'rho': max([len(_as_list(s['rho'])) for s in sols] + [0]),
                         'c_empty': len(data.get('c_empty') or []),
                         'cyclo': len((data.get('cyclo') or {}).get('c_sample') or []),
+                        'cyclo_rho': len(_as_list((data.get('cyclo') or {})
+                                                  .get('rho'))),
+                        'butanol_rho': len(_as_list((data.get('butanol') or {})
+                                                    .get('rho_de45'))),
                         'mw': len((data.get('pycno') or {}).get('mw') or [])})
     return dict(data=data, config=cfg, info=info, warnings=warnings)
 

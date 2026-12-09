@@ -50,26 +50,37 @@ TOOL = '偶极矩工具'
 SAMPLE_MARKERS = ('20.7', '4.05', '6.51', '0.77845', '0.496', '11.488',
                   '6.70', '7.36', '0.78042', '0.80955', '1.3988',
                   '20.486', '25.555', '24.598')
-# 空壳形状：**与示例同行列规模**（溶液 5 行、平行读数各 2 格），读数全 None
+# 空壳形状：**与示例同行列规模**（溶液 5 行、平行读数各 2 格），读数全 None。
+# 2026-12-09 起**密度也是平行读数数组**（电容、密度都测两次）：
+# empty_data() 把 ρ 格子铺到 REP_CELLS=2；而 normalize_data(空 dict) 走
+# skeleton()；两者都一格数值都没有，ρ 也统一铺 2 个空格子供填。
 SOL_N = 5      # sample_data()['solutions'] 的行数
 REP = 2        # c_empty / 溶液 c_sample / 环己烷 c_sample / pycno.mw 的格子数
+               # （empty_data 里 ρ 也是 REP 格；skeleton 里示例 ρ 只有 1 格）
 
 
-def _blank_row():
-    return {'m1': None, 'm2': None, 'c_sample': [None] * REP, 'rho': None}
+def _blank_row(rho_cells=REP):
+    return {'m1': None, 'm2': None, 'c_sample': [None] * REP,
+            'rho': [None] * rho_cells}
 
 
 EMPTY_SHAPE = {'T': None,
                'c_empty': [None] * REP,
-               'cyclo': {'c_sample': [None] * REP, 'rho': None},
+               'cyclo': {'c_sample': [None] * REP, 'rho': [None] * REP},
                'solutions': [_blank_row() for _ in range(SOL_N)],
-               'butanol': {'rho_de45': None, 'n': None},
+               'butanol': {'rho_de45': [None] * REP, 'n': None},
                'pycno': {'m0': None, 'mw': [None] * REP, 'mB': None}}
 
 
+# normalize_data({}) 与 empty_data() 同形：ρ 也铺 2 个空格子（密度测两次）
+SHELL_SHAPE = EMPTY_SHAPE
+
+
 def _all_blank_rows(rows):
-    """溶液行全是空白（每个字段 None / 数组每个格子 None）。"""
-    return all(r['m1'] is None and r['m2'] is None and r['rho'] is None
+    """溶液行全是空白（每个字段 None / 数组每个格子 None，ρ 现在是数组）。"""
+    return all(r['m1'] is None and r['m2'] is None
+               and all(v is None for v in (r['rho'] if isinstance(
+                   r['rho'], (list, tuple)) else [r['rho']]))
                and r['c_sample'] and all(v is None for v in r['c_sample'])
                for r in rows)
 
@@ -170,6 +181,11 @@ class DipoleDefaultDataTests(unittest.TestCase):
         self.assertEqual(len(s['data']['c_empty']), REP)
         self.assertEqual(len(s['data']['pycno']['mw']), REP)
         self.assertEqual(len(s['data']['cyclo']['c_sample']), REP)
+        # 密度格子也按 REP_CELLS 铺 2 格（电容、密度都测两次），读数全 None
+        self.assertEqual(len(s['data']['cyclo']['rho']), REP)
+        self.assertEqual(len(s['data']['butanol']['rho_de45']), REP)
+        self.assertEqual([len(r['rho']) for r in s['data']['solutions']],
+                         [REP] * SOL_N)
         # 算不出的量在 JSON 里是 null（内核给 NaN，core_json_dumps 转 null）
         r = s['result']
         for key in ('C0', 'C_dist', 'a', 'eps1', 'b', 'rho1', 'P_inf',
@@ -327,7 +343,12 @@ class DipoleDefaultDataTests(unittest.TestCase):
         # 警告按「填过读数的 3 行」统计：不全的是残缺那 1 行，空行不算。
         self.assertEqual(len(s['data']['solutions']), 4)
         self.assertIsNone(s['data']['solutions'][2]['m2'])
-        self.assertIsNone(s['data']['solutions'][2]['rho'])
+        # ρ 现在是平行读数数组：残缺行没填的 ρ 只有 None 空格（不是示例值），
+        # 填过的行按位保留单个读数
+        self.assertTrue(all(v is None for v in
+                            (s['data']['solutions'][2]['rho'] or [None])))
+        self.assertEqual(list(s['data']['cyclo']['rho'] or []), [0.78])
+        self.assertEqual(list(s['data']['solutions'][0]['rho'] or []), [0.7788])
         self.assertTrue(_all_blank_rows(s['data']['solutions'][3:]),
                         s['data']['solutions'][3:])
         self.assertEqual(s['result']['eps_fit']['n'], 2)
@@ -371,7 +392,10 @@ class DipoleDefaultDataTests(unittest.TestCase):
         self.assertTrue(len(cyc) >= 1 and all(v is None for v in cyc), cyc)
         sols = s['data']['solutions']
         self.assertTrue(all(r['m1'] is None and r['m2'] is None
-                            and r['rho'] is None
+                            and all(v is None for v in
+                                    (r['rho'] if isinstance(
+                                        r['rho'], (list, tuple))
+                                     else [r['rho']]))
                             and all(v is None for v in (r['c_sample'] or []))
                             for r in sols), sols)
         # 内核口径没变：normalize_data 不会替空列表编出行数
@@ -393,8 +417,11 @@ class DipoleDefaultDataTests(unittest.TestCase):
     def test_normalize_never_falls_back_to_sample(self):
         n = self.dip.normalize_data
         self.assertEqual(n(None), EMPTY_SHAPE)
-        for bad in ('', [], 42, {}):
+        for bad in ('', [], 42):
             self.assertEqual(n(bad), EMPTY_SHAPE, repr(bad))
+        # 空 dict：ρ 与电容一样铺 2 个空格子（密度也是测两次，界面要有地方填），
+        # 一个数值都不许有
+        self.assertEqual(n({}), EMPTY_SHAPE)
         self.assertIsNone(n({'T': ''})['T'])
         self.assertIsNone(n({'T': 'abc'})['T'])
         self.assertIsNone(n({'T': None})['T'])
@@ -402,10 +429,13 @@ class DipoleDefaultDataTests(unittest.TestCase):
         # 但数值一个都不许是示例值。
         self.assertEqual(n({'c_empty': ['x', '']})['c_empty'], [None, None])
         self.assertEqual(n({'cyclo': {}})['cyclo'],
-                         {'c_sample': [None, None], 'rho': None})
+                         {'c_sample': [None, None], 'rho': [None, None]})
         self.assertEqual(n({'butanol': {'n': ''}}),
-                         dict(EMPTY_SHAPE, butanol={'rho_de45': None,
+                         dict(EMPTY_SHAPE, butanol={'rho_de45': [None, None],
                                                     'n': None}))
+        # 旧草稿里的标量 ρ：normalize 包成长度 1 的列表（不丢值、不铺格子）
+        self.assertEqual(n({'cyclo': {'rho': 0.77845}})['cyclo']['rho'],
+                         [0.77845])
         self.assertEqual(n({'pycno': {'m0': '—'}})['pycno'],
                          {'m0': None, 'mw': [None, None], 'mB': None})
         # 残缺溶液行：保留可解析的部分、空位按位留 None（不是 6.70/0.77875
@@ -413,11 +443,11 @@ class DipoleDefaultDataTests(unittest.TestCase):
         row = n({'solutions': [{'m1': 6.70, 'c_sample': ['6.70', 'x', '']}]})
         self.assertEqual(row['solutions'],
                          [{'m1': 6.7, 'm2': None, 'c_sample': [6.7, None, None],
-                           'rho': None}])
+                           'rho': [None, None]}])
         # 整行皆空 = 界面上刚点「+ 添加一行」还没填 → **保留**（旧版丢掉它，
         # 于是「只剩一行空白时加不了第二行」）；只保留输入的行数，不补到示例
         self.assertEqual(n({'solutions': [{}, None]})['solutions'],
-                         [_blank_row(), _blank_row()])
+                         [_blank_row(REP), _blank_row(REP)])
         # 显式给了空列表 = 已保存数据就是 0 行：尊重原样，不铺示例规模的行
         self.assertEqual(n({'solutions': []})['solutions'], [])
         self.assertEqual(n({'c_empty': []})['c_empty'], [])

@@ -57,20 +57,25 @@ async function api(path, opts) {
  */
 const _num = (v) => (v === null || v === undefined || v === '' || isNaN(v)
   ? null : Number(v));
-const _anyNum = (vals) => Array.isArray(vals) && vals.some((v) => _num(v) !== null);
+const _anyNum = (vals) => (Array.isArray(vals) ? vals : [vals])
+  .some((v) => _num(v) !== null);
+/* 密度自 v1.9.x 起与电容一样是平行读数数组；课程原始表 / 旧草稿里
+ * ρ 是单个值，进来一律包成列表，格子按 [ρ₁, ρ₂] 渲染，绝不把值丢掉。 */
+const _rhoList = (v) => (Array.isArray(v) ? v
+  : (v === null || v === undefined || v === '' ? [null, null] : [v]));
 
 function dataIsEmpty(d) {
   if (!d) return true;
   if (_num(d.T) !== null || _anyNum(d.c_empty)) return false;
   const cy = d.cyclo || {};
-  if (_anyNum(cy.c_sample) || _num(cy.rho) !== null) return false;
+  if (_anyNum(cy.c_sample) || _anyNum(cy.rho)) return false;
   for (const s of (d.solutions || [])) {
     const r = s || {};
-    if (_num(r.m1) !== null || _num(r.m2) !== null || _num(r.rho) !== null
+    if (_num(r.m1) !== null || _num(r.m2) !== null || _anyNum(r.rho)
       || _anyNum(r.c_sample)) return false;
   }
   const bu = d.butanol || {};
-  if (_num(bu.rho_de45) !== null || _num(bu.n) !== null) return false;
+  if (_anyNum(bu.rho_de45) || _num(bu.n) !== null) return false;
   const py = d.pycno || {};
   if (_num(py.m0) !== null || _num(py.mB) !== null || _anyNum(py.mw)) return false;
   return true;
@@ -122,12 +127,16 @@ function fillData(d) {
   $('c_empty_0').value = g(ce[0]);
   $('c_empty_1').value = g(ce[1]);
   const cy = DATA.cyclo || {};
-  $('rho_cyc').value = g(cy.rho);
+  const cyRho = _rhoList(cy.rho);
+  $('rho_cyc_0').value = g(cyRho[0]);
+  $('rho_cyc_1').value = g(cyRho[1]);
   const cc = cy.c_sample || [];
   $('c_cyc_0').value = g(cc[0]);
   $('c_cyc_1').value = g(cc[1]);
   const bu = DATA.butanol || {};
-  $('rho_but').value = g(bu.rho_de45);
+  const buRho = _rhoList(bu.rho_de45);
+  $('rho_but_0').value = g(buRho[0]);
+  $('rho_but_1').value = g(buRho[1]);
   $('n_but').value = g(bu.n);
   const py = DATA.pycno || {};
   $('m0').value = g(py.m0);
@@ -148,8 +157,9 @@ function readData() {
     // **空白行也原样收集**（旧版把整行皆空的行滤掉，「+ 添加一行」刚点的
     // 空行在下次读取时被吞掉，看起来就像加不了第二行）。两个 C′样 格子
     // **按位收**：没填的留 null，前端/后端都据此知道这一格是「待填」。
+    // C′样 与 ρ 都是两个格子（电容、密度都测两次）。
     solutions.push({ m1: get(0), m2: get(1),
-                     c_sample: [get(2), get(3)], rho: get(4) });
+                     c_sample: [get(2), get(3)], rho: [get(4), get(5)] });
   });
   const gnum = (id) => {
     const el = $(id);
@@ -158,9 +168,10 @@ function readData() {
   const d = {
     T: gnum('T'),
     c_empty: [gnum('c_empty_0'), gnum('c_empty_1')],
-    cyclo: { rho: gnum('rho_cyc'),
+    cyclo: { rho: [gnum('rho_cyc_0'), gnum('rho_cyc_1')],
              c_sample: [gnum('c_cyc_0'), gnum('c_cyc_1')] },
-    butanol: { rho_de45: gnum('rho_but'), n: gnum('n_but') },
+    butanol: { rho_de45: [gnum('rho_but_0'), gnum('rho_but_1')],
+               n: gnum('n_but') },
     pycno: { m0: gnum('m0'), mw: [gnum('mw_0'), gnum('mw_1')],
              mB: gnum('mB') },
     solutions,
@@ -169,15 +180,28 @@ function readData() {
 }
 
 /* ---------------------------------------------------------------- 表格渲染 */
+/* 同一量填 n 个平行读数：data-f 从 f 起逐格 +1（readData 按位收格子），
+ * 没填的留 null（不预先平均）。 */
+function nCells(vals, f, n) {
+  const list = vals || [];
+  let html = '';
+  for (let j = 0; j < n; j += 1) {
+    html += '<td><input type="number" step="any" data-f="' + (f + j) +
+      '" value="' + (list[j] == null ? '' : esc(list[j])) + '"></td>';
+  }
+  return html;
+}
+
 function renderSolutions() {
   const tbl = $('solTable');
   const rows = (DATA && DATA.solutions) || [];
   let html = '<thead><tr><th>#</th><th>m₁ /g</th><th>m₂ /g</th>' +
-    '<th>C′样₁</th><th>C′样₂</th><th>ρ /(g·cm⁻³)</th><th></th></tr></thead><tbody>';
+    '<th>C′样₁</th><th>C′样₂</th>' +
+    '<th>ρ₁ /(g·cm⁻³)</th><th>ρ₂ /(g·cm⁻³)</th><th></th></tr></thead><tbody>';
   if (!rows.length) {
     // 空表 = 首屏正常状态。占位行**不带 data-row**，readData() 只收
     // tr[data-row]，所以它不会被当成一组溶液提交上去。
-    html += '<tr><td class="hint" colspan="7">' + esc(EMPTY_HINT) + '</td></tr>';
+    html += '<tr><td class="hint" colspan="8">' + esc(EMPTY_HINT) + '</td></tr>';
   }
   rows.forEach((r, i) => {
     const cs = r.c_sample || [];
@@ -190,8 +214,7 @@ function renderSolutions() {
       (cs[0] == null ? '' : esc(cs[0])) + '"></td>' +
       '<td><input type="number" step="any" data-f="3" value="' +
       (cs[1] == null ? '' : esc(cs[1])) + '"></td>' +
-      '<td><input type="number" step="any" data-f="4" value="' +
-      (r.rho == null ? '' : esc(r.rho)) + '"></td>' +
+      nCells(_rhoList(r.rho), 4, 2) +
       '<td><button class="btn mini" data-del="' + i + '">删</button></td></tr>';
   });
   tbl.innerHTML = html + '</tbody>';

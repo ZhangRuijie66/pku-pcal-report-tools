@@ -3,8 +3,11 @@
 
 xlsx：多工作表——说明 / 溶液数据 / 结果；
       说明 = 封面 + 处理参数 + 全部原始实测（温度、C′空、环己烷、正丁醇、比重瓶）
-      + 常数出处；溶液数据 = 每组溶液的称量 m₁/m₂、平行电容读数 C′样1…C′样n、密度 ρ
-      （x、ε 两列是换算值，只作展示）；结果 = 拟合与最终量。
+      + 常数出处；溶液数据 = 每组溶液的称量 m₁/m₂、平行电容读数 C′样1…C′样n、
+      平行密度读数 ρ₁…ρm（单次读数只写一列 ρ；x、ε 两列是换算值，只作展示）；
+      结果 = 拟合与最终量。
+      电容与密度都是**平行读数数组**（2026-12-09 口径：都测两次），
+      列数按数据里的实际读数个数排，回读端按表头数字还原成长度相同的列表。
 csv ：单张长表（记录类型 / 项目 / 列 / 值）——说明表的每一行与溶液数据的
       每一个单元格各占一行。**与表面吸附的宽表 csv 不同**：偶极矩的可回读字段
       分散在「称量行 + 平行读数 + 若干标量读数」三类载体里，宽表放不下标量，
@@ -46,8 +49,20 @@ def _num(v, nd=4):
     return round(float(v), nd)
 
 
+def _as_list(v):
+    """读数列表的兜底：旧数据里的单个标量读数 → 长度 1 的列表；None → []。"""
+    if v is None:
+        return []
+    return list(v) if isinstance(v, (list, tuple)) else [v]
+
+
 def _join(vals, nd=3):
-    """平行读数列表 → '6.700 / 6.700'（说明表与 csv 共用；回读按分隔符拆回列表）。"""
+    """平行读数列表 → '6.700 / 6.700'（说明表与 csv 共用；回读按分隔符拆回列表）。
+
+    标量读数（旧数据/退化兜底）也吃：当成 1 个读数处理，绝不迭代裸数字。
+    """
+    if not isinstance(vals, (list, tuple)):
+        vals = _as_list(vals)
     out = ['%.*f' % (nd, float(v)) for v in (vals or []) if _isnum(v)]
     return SEP.join(out)
 
@@ -120,9 +135,9 @@ def _sheet_info(an):
         #      放错边会被 server._coerce 的白名单丢掉、静默不生效。
         ['实验温度 T /℃', _num(inp.get('T'), 2)],
         ['C′空 /pF', _join(inp.get('c_empty'), 3)],
-        ['环己烷 ρ /(g·cm⁻³)', _num((cyc or {}).get('rho'), 6)],
+        ['环己烷 ρ /(g·cm⁻³)', _join((cyc or {}).get('rho'), 6)],
         ['环己烷 C′样 /pF', _join((cyc or {}).get('c_sample'), 3)],
-        ['正丁醇 ρ(DE45) /(g·cm⁻³)', _num(but.get('rho_de45'), 6)],
+        ['正丁醇 ρ(DE45) /(g·cm⁻³)', _join(but.get('rho_de45'), 6)],
         ['正丁醇 n_D', _num(but.get('n'), 5)],
         ['比重瓶 m₀ /g', _num(py.get('m0'), 4)],
         ['比重瓶 m_w（水）/g', _join(py.get('mw'), 4)],
@@ -142,13 +157,29 @@ def _sheet_info(an):
     return '说明', ['项目', '值'], rows
 
 
+def _counts(an):
+    """平行列数 (电容, 密度)：**由数据的最大读数个数决定，一律不写死**。"""
+    sols = _inputs(an).get('solutions') or []
+    n_c = max([len(_as_list(s.get('c_sample'))) for s in sols] + [1])
+    n_rho = max([len(_as_list(s.get('rho'))) for s in sols] + [1])
+    return n_c, n_rho
+
+
+def rho_headers(n):
+    """ρ 列表头：1 个读数只有一列 `ρ /(g·cm⁻³)`（与旧版导出一致，向后兼容）；
+    多个读数才带序号 `ρ₁…ρn`，回读端从表头下标数字还原列数（口径 1）。"""
+    if n <= 1:
+        return ['ρ /(g·cm⁻³)']
+    return ['ρ%d /(g·cm⁻³)' % (k + 1) for k in range(n)]
+
+
 def solution_headers(an):
     """溶液数据表头（**平行列数由数据的最大读数个数决定，不写死**）。"""
-    sols = _inputs(an).get('solutions') or []
-    n = max([len(s.get('c_sample') or []) for s in sols] + [1])
+    n_c, n_rho = _counts(an)
     return (['#', 'm₁ /g', 'm₂ /g']
-            + ['C′样%d /pF' % (k + 1) for k in range(n)]
-            + ['ρ /(g·cm⁻³)', 'x（算出）', 'ε（算出）'])
+            + ['C′样%d /pF' % (k + 1) for k in range(n_c)]
+            + rho_headers(n_rho)
+            + ['x（算出）', 'ε（算出）'])
 
 
 def _sheet_solutions(an):
@@ -159,21 +190,24 @@ def _sheet_solutions(an):
     写出去只会污染表格。行号沿用分析结果的原始编号，与界面一致。
     """
     inp = _inputs(an).get('solutions') or []
-    ncol = len(solution_headers(an)) - 6      # C′样 列数
+    n_c, n_rho = _counts(an)
     rows = []
     for i, s in enumerate(an.get('solutions') or [], 1):
         if not s.get('filled', True):
             continue
         raw = inp[i - 1] if i - 1 < len(inp) else {}
-        cs = list(raw.get('c_sample') or [])
+        cs = _as_list(raw.get('c_sample'))
         if not cs and _isnum(s.get('c_mean')):
             cs = [s['c_mean']]
-        cs = cs + [None] * (ncol - len(cs))
+        cs = cs + [None] * (n_c - len(cs))
+        # 密度与电容同口径：原始读数列表优先，没有才退回分析结果里的均值
+        rr = _as_list(raw.get('rho')) or _as_list(s.get('rho'))
+        rr = rr + [None] * (n_rho - len(rr))
         rows.append([s.get('no', i), _num(raw.get('m1', s.get('m1')), 4),
                      _num(raw.get('m2', s.get('m2')), 4)]
-                    + [_num(v, 3) for v in cs[:ncol]]
-                    + [_num(raw.get('rho', s.get('rho')), 6),
-                       _num(s.get('x'), 6), _num(s.get('eps'), 5)])
+                    + [_num(v, 3) for v in cs[:n_c]]
+                    + [_num(v, 6) for v in rr[:n_rho]]
+                    + [_num(s.get('x'), 6), _num(s.get('eps'), 5)])
     return '溶液数据', solution_headers(an), rows
 
 

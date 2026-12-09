@@ -288,6 +288,11 @@ def _export_locked(cfg, data):
     # 深层的 KeyError/TypeError 消息也更不友好（见 _guard_empty_export）。
     _guard_empty_export(data, '报告')
     an = _analysis(cfg, data)
+    # 报告 3.3 密度表要按「平行读数 + 平均」列出各次实测：analyze 的返回里
+    # 没有原始读数（只有均值），照 _export_data 同一口径把归一化后的界面数据
+    # 挂到**副本**上再交给 report（STATE 缓存的 an 本身不动）。
+    an_doc = exportdata.attach(an, _normalize_data(
+        data if data is not None else _current_data()), cfg)
     # 导出报告**不写数据文件**：保存由 /api/data 负责。原来这里会
     # save_data(DATA_FILE, STATE['data'])，于是「载入示例 → 计算 → 一键生成报告」
     # 会把用户真实的实验读数整个替换成示例数据，前端却只提示"报告已生成"。
@@ -303,7 +308,7 @@ def _export_locked(cfg, data):
     # 让「建图 + savefig」全局串行。锁序 EXPORT_LOCK -> PREVIEW_LOCK，
     # 与只拿 PREVIEW_LOCK 的预览路径不冲突，不成环。
     with PREVIEW_LOCK:
-        rpt.build_report(an, cfg, out, plots, TEMPLATE,
+        rpt.build_report(an_doc, cfg, out, plots, TEMPLATE,
                          progress=lambda m: logs.append(m))
     try:
         workspace.save(out_dir, {'config': cfg, 'data': data}, cfg,
@@ -535,7 +540,9 @@ def _parse_workbook(fobj):
             nums = [v for v in row[1:] if isinstance(v, (int, float))
                     and not isinstance(v, bool)]
             if label in ('环己烷', '正丁醇'):
-                rec = {'rho': nums[0] if nums else None}
+                # ρ 与 C′样 一样是「平行读数列表」：课程处理表里只记了一个
+                # 读数就是长度 1 的列表，界面照样铺两个格子等着补读。
+                rec = {'rho': [nums[0]] if nums else []}
                 if len(nums) > 1:
                     rec['c_sample' if label == '环己烷' else 'n'] = (
                         [nums[1]] if label == '环己烷' else nums[1])
@@ -549,11 +556,11 @@ def _parse_workbook(fobj):
                 # 数据处理表布局：m1, m2, x(算好), ρ, C'样 —— nums 里第 3 个是 x
                 if len(nums) >= 5 and 0.005 < nums[2] < 0.5:
                     out['solutions'].append({'m1': nums[0], 'm2': nums[1],
-                                             'rho': nums[3],
+                                             'rho': [nums[3]],
                                              'c_sample': [nums[4]]})
                 else:
                     out['solutions'].append({'m1': nums[0], 'm2': nums[1],
-                                             'rho': nums[2],
+                                             'rho': [nums[2]],
                                              'c_sample': [nums[3]]})
     return out
 
