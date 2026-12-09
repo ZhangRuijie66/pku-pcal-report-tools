@@ -168,6 +168,12 @@ th{background:#f7f8fa;color:var(--sub);font-weight:600}
         <div class="field"><label>室温 /℃</label><input type="number" step="0.1" id="room_temp"></div>
         <div class="field"><label>大气压强 /kPa</label><input type="number" step="0.1" id="pressure"></div>
       </div>
+      <div class="field"><label>实验报告版本</label>
+        <select id="report_version">
+          <option value="full">完整版（含 4 结果与讨论全部小节，默认）</option>
+          <option value="lite">简写版（不单列讨论，讨论部分按满分计）</option>
+        </select>
+      </div>
       <p class="hint">姓名/学号也可以由入口页「个人档案」统一填写；这里「存为默认」只影响本模块。</p>
     </section>
   </aside>

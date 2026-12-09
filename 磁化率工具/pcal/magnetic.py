@@ -36,6 +36,22 @@ MOLAR_MASS = {
     '未知样': 0,            # 由用户输入
 }
 
+#: 报告版本：'full' 完整版（4 结果与讨论：实验结果 / 实验讨论 / 实验结论）；
+#: 'lite' 简写版（4 结果与结论：实验结果末尾一段简短讨论 + 实验结论，
+#: 不单列讨论小节。绪论课第 39 页：偶极矩、磁化率两个实验一个交完整版
+#: 一个交简写版；简写版讨论部分不要求写，该部分成绩按满分计）。
+REPORT_VERSIONS = ('full', 'lite')
+REPORT_VERSION_LABEL = {'full': '完整版', 'lite': '简写版'}
+
+
+def report_version_of(cfg):
+    """把配置里的 report_version 归一化成 REPORT_VERSIONS 内的值。
+
+    只认 'lite'，其它（缺键、空串、乱填）一律 'full'——与偶极矩同口径。
+    """
+    return ('lite' if str((cfg or {}).get('report_version') or 'full') == 'lite'
+            else 'full')
+
 
 def mohr_salt_susceptibility(T_K):
     """计算莫尔盐的比磁化率 (m³·kg⁻¹)。

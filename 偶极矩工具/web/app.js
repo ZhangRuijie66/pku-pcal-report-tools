@@ -4,8 +4,12 @@
 const $ = (id) => document.getElementById(id);
 const COVER_FIELDS = ['student_name', 'student_id', 'group', 'group_no',
   'date', 'room_temp', 'pressure'];
-const COND_FIELDS = ['M1', 'M2', 'lit_mu', 'sigma_n', 'sigma_rho2',
+const COND_FIELDS = ['M_cyclohexane', 'M_butanol', 'lit_mu', 'sigma_n', 'sigma_rho2',
   'sigma_c_check', 'sigma_T_check'];
+/* 下拉框类的字符串配置：mass_mode 决定溶液第二项称量是什么，
+   report_version 决定出完整版还是简写版报告（绪论课第 39 页）。 */
+const CHOICE_FIELDS = ['mass_mode', 'report_version'];
+const CHOICE_DEFAULT = { mass_mode: 'total', report_version: 'full' };
 
 let STATE = null;
 let DATA = null;
@@ -71,7 +75,8 @@ function dataIsEmpty(d) {
   if (_anyNum(cy.c_sample) || _anyNum(cy.rho)) return false;
   for (const s of (d.solutions || [])) {
     const r = s || {};
-    if (_num(r.m1) !== null || _num(r.m2) !== null || _anyNum(r.rho)
+    if (_num(r.m_butanol) !== null || _num(r.m_solvent) !== null
+      || _anyNum(r.rho)
       || _anyNum(r.c_sample)) return false;
   }
   const bu = d.butanol || {};
@@ -99,6 +104,16 @@ function fillConfig(c) {
     if (!el) return;
     el.value = (c[k] === null || c[k] === undefined) ? '' : c[k];
   });
+  CHOICE_FIELDS.forEach((k) => {
+    const el = $(k);
+    if (!el) return;
+    // 服务进程还是旧代码时，回传的 config 里根本没有这个键；
+    // 这时别把用户刚选的值重置回去（表现为下拉框「闪一下又跳回默认」），
+    // 保留当前选择即可。
+    const v = c[k];
+    if (v === null || v === undefined || v === '') return;
+    el.value = v;
+  });
 }
 function readConfig() {
   const cfg = {};
@@ -112,6 +127,10 @@ function readConfig() {
     const el = $(k);
     if (!el) return;
     cfg[k] = el.value === '' ? null : Number(el.value);
+  });
+  CHOICE_FIELDS.forEach((k) => {
+    const el = $(k);
+    if (el) cfg[k] = el.value || CHOICE_DEFAULT[k];
   });
   // 数据目录：后端据此找数据处理表、决定数据文件存哪儿（PERSIST_KEYS 里有它）
   const dir = $('dataDir');
@@ -158,7 +177,7 @@ function readData() {
     // 空行在下次读取时被吞掉，看起来就像加不了第二行）。两个 C′样 格子
     // **按位收**：没填的留 null，前端/后端都据此知道这一格是「待填」。
     // C′样 与 ρ 都是两个格子（电容、密度都测两次）。
-    solutions.push({ m1: get(0), m2: get(1),
+    solutions.push({ m_butanol: get(0), m_solvent: get(1),
                      c_sample: [get(2), get(3)], rho: [get(4), get(5)] });
   });
   const gnum = (id) => {
@@ -192,10 +211,19 @@ function nCells(vals, f, n) {
   return html;
 }
 
+/* 第二项称量是什么，由「处理与文献值」里的 mass_mode 决定：
+   'total' 溶液总质量（环己烷质量 = 总重 − 正丁醇，默认）；
+   'cyclohexane' 直接称的环己烷质量。 */
+function solventColLabel() {
+  const el = $('mass_mode');
+  return (el && el.value === 'cyclohexane') ? '环己烷质量 /g' : '溶液总质量 /g';
+}
+
 function renderSolutions() {
   const tbl = $('solTable');
   const rows = (DATA && DATA.solutions) || [];
-  let html = '<thead><tr><th>#</th><th>m₁ /g</th><th>m₂ /g</th>' +
+  let html = '<thead><tr><th>#</th><th>正丁醇质量 /g</th>' +
+    '<th>' + solventColLabel() + '</th>' +
     '<th>C′样₁</th><th>C′样₂</th>' +
     '<th>ρ₁ /(g·cm⁻³)</th><th>ρ₂ /(g·cm⁻³)</th><th></th></tr></thead><tbody>';
   if (!rows.length) {
@@ -207,9 +235,9 @@ function renderSolutions() {
     const cs = r.c_sample || [];
     html += '<tr data-row="' + i + '"><td>' + (i + 1) + '</td>' +
       '<td><input type="number" step="any" data-f="0" value="' +
-      (r.m1 == null ? '' : esc(r.m1)) + '"></td>' +
+      (r.m_butanol == null ? '' : esc(r.m_butanol)) + '"></td>' +
       '<td><input type="number" step="any" data-f="1" value="' +
-      (r.m2 == null ? '' : esc(r.m2)) + '"></td>' +
+      (r.m_solvent == null ? '' : esc(r.m_solvent)) + '"></td>' +
       '<td><input type="number" step="any" data-f="2" value="' +
       (cs[0] == null ? '' : esc(cs[0])) + '"></td>' +
       '<td><input type="number" step="any" data-f="3" value="' +
@@ -330,7 +358,9 @@ function applyImportedRows(rows, source) {
   DATA = DATA || {};
   if (rows.solutions && rows.solutions.length) {
     DATA.solutions = rows.solutions.map((x) => ({
-      m1: x.m1, m2: x.m2, rho: x.rho, c_sample: x.c_sample || [],
+      m_butanol: x.m_butanol !== undefined ? x.m_butanol : x.m1,
+      m_solvent: x.m_solvent !== undefined ? x.m_solvent : x.m2,
+      rho: x.rho, c_sample: x.c_sample || [],
     }));
   }
   if (rows.cyclo) {
@@ -646,7 +676,9 @@ async function importFile() {
     DATA = DATA || {};
     if (rows.solutions && rows.solutions.length) {
       DATA.solutions = rows.solutions.map((x) => ({
-        m1: x.m1, m2: x.m2, rho: x.rho, c_sample: x.c_sample || [],
+        m_butanol: x.m_butanol !== undefined ? x.m_butanol : x.m1,
+      m_solvent: x.m_solvent !== undefined ? x.m_solvent : x.m2,
+      rho: x.rho, c_sample: x.c_sample || [],
       }));
     }
     if (rows.cyclo) {
@@ -667,7 +699,8 @@ function addRow() {
   // readData() 现在**不丢空行**，所以表里已有空行时也能一直加下去
   // （旧版空行会被 readData 滤掉，表现为「只剩一行空白时点加行没反应」）。
   const d = readData();
-  d.solutions.push({ m1: null, m2: null, c_sample: [null, null], rho: null });
+  d.solutions.push({ m_butanol: null, m_solvent: null,
+    c_sample: [null, null], rho: [null, null] });
   DATA = d;
   renderSolutions();
 }
@@ -694,6 +727,8 @@ function bindUI() {
   $('btnBrowse').onclick = pickDataDir;
   $('btnAddSol').onclick = addRow;
   $('chartKind').onchange = drawChart;
+  // 切换「溶液总质量 / 环己烷质量」：重算，表头列名跟着变
+  $('mass_mode').onchange = recalc;
   document.querySelectorAll('table').forEach((tbl) => {
     tbl.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-del]');

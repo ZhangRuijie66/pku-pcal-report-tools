@@ -11,6 +11,9 @@
    浓度点也按行数读——平行次数、组数都不假定是 2 / 5。密度自 2026-12-09
    起与电容一样是平行读数数组：只读 1 次时导出/回读都是单列 `ρ`（旧版
    导出表原样兼容，读回来是长度 1 的列表）；读 2 次就是 `ρ₁`、`ρ₂` 两列。
+   溶液称量列自 2026-12 起叫「正丁醇质量 / 溶液总质量（或环己烷质量）」：
+   第二列标题**就是 mass_mode 口径**，回读时据此把 `mass_mode` 写回 config；
+   旧版 `m₁/m₂` 表头继续认（按当年口径 = 溶液总质量），并在 warnings 说明。
    偶极矩的 config 里**没有**平行次数这一项（内核只用均值，见 dipole.analyze），
    所以次数只决定读几列、记进 info，不回填 config；
 2. **只认导出格式，不认识就报错**：表头/工作表对不上就抛带「认识哪些列名」
@@ -182,7 +185,8 @@ def _guess_sheets(grids):
             continue
         if head[0] == '项目':
             out.setdefault('info', grid)
-        elif re.search(r"c'?样\d", joined) or 'm1' in head:
+        elif (re.search(r"c'?样\d", joined) or 'm1' in head
+              or '正丁醇质量' in head):
             out.setdefault('solutions', grid)
     return out
 
@@ -198,14 +202,17 @@ _INFO_MAP = {
     '实验日期': ('cfg', 'date', 'text'),
     '室温': ('cfg', 'room_temp', 'num'),
     '大气压强': ('cfg', 'pressure', 'num'),
-    'm1(环己烷)': ('cfg', 'M1', 'num'),
-    'm2(正丁醇)': ('cfg', 'M2', 'num'),
+    'm1(环己烷)': ('cfg', 'M_cyclohexane', 'num'),
+    'm2(正丁醇)': ('cfg', 'M_butanol', 'num'),
     'μ文献值': ('cfg', 'lit_mu', 'num'),
     'σ_n(假设)': ('cfg', 'sigma_n', 'num'),
     'σ_ρ2(假设)': ('cfg', 'sigma_rho2', 'num'),
     "电容误差假设σ_c'": ('cfg', 'sigma_c_check', 'num'),
     '温度波动假设σ_t': ('cfg', 'sigma_T_check', 'num'),
     '原子极化度占比': ('cfg', 'P_atom_frac', 'num'),
+    # 口径选项（v1.9.3 起导出；溶液表表头也带同样信息，以表头优先）
+    '第二项称量口径(mass_mode)': ('cfg', 'mass_mode', 'mass_mode'),
+    '报告版本(report_version)': ('cfg', 'report_version', 'report_version'),
     '实验温度t': ('data', ('T',), 'num'),
     "c'空": ('data', ('c_empty',), 'list'),
     '环己烷ρ': ('data', ('cyclo', 'rho'), 'list'),
@@ -213,23 +220,29 @@ _INFO_MAP = {
     '正丁醇ρ(de45)': ('data', ('butanol', 'rho_de45'), 'list'),
     '正丁醇n_d': ('data', ('butanol', 'n'), 'num'),
     '比重瓶m0': ('data', ('pycno', 'm0'), 'num'),
+    # 「含瓶总质量」写法（v1.9.3 起的导出表）：旧标签一并认，导出表向后兼容
+    '比重瓶m0(空瓶)': ('data', ('pycno', 'm0'), 'num'),
     '比重瓶m_w(水)': ('data', ('pycno', 'mw'), 'list'),
+    '比重瓶m_w(瓶+水)': ('data', ('pycno', 'mw'), 'list'),
     '比重瓶m_b(正丁醇)': ('data', ('pycno', 'mB'), 'num'),
+    '比重瓶m_b(瓶+正丁醇)': ('data', ('pycno', 'mB'), 'num'),
 }
 
 #: 各键的中文名（缺失告警用）
 _INFO_LABELS = {
     'report_title': '实验名称', 'student_name': '姓名', 'student_id': '学号',
     '_group': '组别/组号', 'date': '实验日期', 'room_temp': '室温',
-    'pressure': '大气压强', 'M1': 'M₁', 'M2': 'M₂', 'lit_mu': 'μ 文献值',
+    'pressure': '大气压强', 'M_cyclohexane': 'M₁', 'M_butanol': 'M₂',
+    'lit_mu': 'μ 文献值',
     'sigma_n': 'σ_n（假设）', 'sigma_rho2': 'σ_ρ₂（假设）',
     'sigma_c_check': '电容误差假设 σ_C′', 'sigma_T_check': '温度波动假设 σ_T',
     'P_atom_frac': '原子极化度占比',
+    'mass_mode': '第二项称量口径', 'report_version': '报告版本',
     ('T',): '实验温度 T', ('c_empty',): 'C′空 读数',
     ('cyclo', 'rho'): '环己烷 ρ', ('cyclo', 'c_sample'): '环己烷 C′样',
     ('butanol', 'rho_de45'): '正丁醇 ρ(DE45)', ('butanol', 'n'): '正丁醇 n_D',
-    ('pycno', 'm0'): '比重瓶 m₀', ('pycno', 'mw'): '比重瓶 m_w',
-    ('pycno', 'mB'): '比重瓶 m_B',
+    ('pycno', 'm0'): '比重瓶 m₀（空瓶）', ('pycno', 'mw'): '比重瓶 m_w（瓶+水）',
+    ('pycno', 'mB'): '比重瓶 m_B（瓶+正丁醇）',
 }
 
 
@@ -284,6 +297,18 @@ def _apply_info_item(key, val, cfg, data_patch, found):
         if vals:
             _set_nested(data_patch, path, vals)
         return
+    if kind == 'mass_mode':
+        # 导出值形如「环己烷质量（cyclohexane）」：中英文任命中其一即该口径
+        t = _text(val)
+        if t:
+            cfg[path] = ('cyclohexane' if ('cyclohexane' in t.lower()
+                                           or '环己烷质量' in t) else 'total')
+        return
+    if kind == 'report_version':
+        t = _text(val)
+        if t:
+            cfg[path] = 'lite' if ('lite' in t.lower() or '简写' in t) else 'full'
+        return
     v = _num(val)
     if v is not None:
         if where == 'cfg':
@@ -303,14 +328,28 @@ def _parse_info(grid, cfg, data_patch, found):
 
 
 # ---------------------------------------------------------------- 溶液数据表
+#: 溶液表列头 → (新键, mass_mode)。第二列标题本身就是口径说明（导出端
+#: exportdata.solvent_header 按 mass_mode 写）；旧版 m₁/m₂ 表头继续认，
+#: 按当年口径 'total'（m₂ = 溶液总质量）读回并告警。
+_SOL_MASS_HEADERS = {
+    '正丁醇质量': ('m_butanol', None),
+    '溶液总质量': ('m_solvent', 'total'),
+    '环己烷质量': ('m_solvent', 'cyclohexane'),
+    'm1': ('m_butanol', 'legacy'),
+    'm2': ('m_solvent', 'legacy'),
+}
+
+
 def _column_roles(headers):
     """表头 → 列角色。平行列 `c'样k` / `ρk` 的 k **就是读数序号**，不写死 2。
 
+    称量列认新旧两套表头（新：正丁醇质量 / 溶液总质量 / 环己烷质量；
+    旧：m1 / m2），并从中推出 mass_mode（两套都有时新表头优先）。
     旧版导出表只有一列不带序号的 `ρ`：按「第 1 个密度读数」收，读回来
     是长度 1 的列表（向后兼容，口径 1+2）。
     x（算出）/ ε（算出）两列是换算值，故意不认（口径 3）。
     """
-    roles = {'m1': None, 'm2': None, 'rho': [], 'cs': []}
+    roles = {'mb': None, 'ms': None, 'mode': None, 'rho': [], 'cs': []}
     for j, raw in enumerate(headers):
         key = _head_key(raw)
         if not key:
@@ -327,18 +366,28 @@ def _column_roles(headers):
             if not any(k == 1 for k, _ in roles['rho']):
                 roles['rho'].append((1, j))
             continue
-        if key == 'm1' and roles['m1'] is None:
-            roles['m1'] = j
-            continue
-        if key == 'm2' and roles['m2'] is None:
-            roles['m2'] = j
-            continue
+        field, mode = _SOL_MASS_HEADERS.get(key, (None, None))
+        if field == 'm_butanol' and roles['mb'] is None:
+            roles['mb'] = j
+            if mode and mode != 'legacy':
+                roles['mode'] = mode
+            elif mode == 'legacy' and roles['mode'] is None:
+                roles['mode'] = 'legacy'
+        elif field == 'm_solvent' and roles['ms'] is None:
+            roles['ms'] = j
+            if mode and mode != 'legacy':
+                roles['mode'] = mode
+            elif mode == 'legacy' and roles['mode'] is None:
+                roles['mode'] = 'legacy'
     roles['cs'].sort()
     roles['rho'].sort()
     return roles
 
 
-_SHEET_COLUMNS = ('#', 'm₁ /g', 'm₂ /g', 'C′样1…C′样n /pF（n 由表头数字决定）',
+_SHEET_COLUMNS = ('#', '正丁醇质量 /g',
+                  '溶液总质量 /g 或 环己烷质量 /g（第二列标题即 mass_mode 口径；'
+                  '旧版 m₁ /g、m₂ /g 也认，按总质量读回）',
+                  'C′样1…C′样n /pF（n 由表头数字决定）',
                   'ρ /(g·cm⁻³) 或 ρ₁…ρm（m 由表头数字决定，旧版单列 ρ 兼容）',
                   'x（算出）/ε（算出）为换算列，回读不取')
 
@@ -352,32 +401,39 @@ def _trim(values):
 
 
 def _finish_solution(no_row, s, warnings, label):
-    """一行/一组溶液读数：m₁/m₂/ρ 读数列表/C′样 必须齐全，缺了**跳过并告警**。
+    """一行/一组溶液读数：正丁醇质量/第二项称量/ρ 读数列表/C′样 必须齐全，
+    缺了**跳过并告警**。
 
     偶极矩内核要求四点齐全才算一个浓度点。normalize_data 现在不会拿示例值
     补残缺行（缺的就是 None），但残缺行仍会留在表里、只是不进拟合，
     并额外报一句「读数不全」——回读时直接把这种行跳掉更干脆。
     ρ 是平行读数**列表**（与 C′样 同口径）：至少要有一个数字才算填过密度。
+    读回来的行一律用新键 m_butanol / m_solvent（旧导出表的 m1/m2 列
+    映射到新键，mass_mode 由表头决定，见 _parse_solutions）。
     """
     cs = _trim(s.get('c_sample') or [])
     rho = _trim(_as_list(s.get('rho')))
-    if None in (s.get('m1'), s.get('m2')) or not cs \
+    if None in (s.get('m_butanol'), s.get('m_solvent')) or not cs \
             or not any(v is not None for v in rho):
-        warnings.append('%s：缺少 m₁/m₂/ρ 或任何 C′样读数，该行已跳过'
-                        '（偶极矩内核要求四点齐全）' % label)
+        warnings.append('%s：缺少正丁醇质量/第二项称量/ρ 或任何 C′样读数，'
+                        '该行已跳过（偶极矩内核要求四点齐全）' % label)
         return None
-    return {'m1': s['m1'], 'm2': s['m2'], 'c_sample': cs, 'rho': rho}
+    return {'m_butanol': s['m_butanol'], 'm_solvent': s['m_solvent'],
+            'c_sample': cs, 'rho': rho}
 
 
 def _parse_solutions(grid, warnings):
+    """→ (溶液行, mass_mode 或 None)。mode='legacy' 表示只认出旧 m₁/m₂ 表头。"""
     if not grid:
-        return []
+        return [], None
     headers = grid[0]
     roles = _column_roles(headers)
-    if roles['m1'] is None or roles['m2'] is None or not roles['cs'] \
-            or not roles['rho']:
+    if roles['mb'] is None or roles['ms'] is None \
+            or not roles['cs'] or not roles['rho']:
         raise ImportDataError(
-            '「%s」表里找不到 m₁/m₂/C′样/ρ 列（认识的列名：%s）；实际表头：%s。%s'
+            '「%s」表里找不到 正丁醇质量/第二项称量（溶液总质量或环己烷质量，'
+            '旧版 m₁/m₂ 也认）/C′样/ρ 列'
+            '（认识的列名：%s）；实际表头：%s。%s'
             % (SHEET_SOLUTIONS, '、'.join(_SHEET_COLUMNS),
                '、'.join(_text(h) for h in headers if _text(h)), _entry_hint()))
     rows = []
@@ -388,7 +444,7 @@ def _parse_solutions(grid, warnings):
         def get(j):
             return _num(raw[j]) if j is not None and j < len(raw) else None
 
-        s = {'m1': get(roles['m1']), 'm2': get(roles['m2'])}
+        s = {'m_butanol': get(roles['mb']), 'm_solvent': get(roles['ms'])}
         cs = [get(j) for _, j in roles['cs']]
         # 中间缺读数的按 None 洞处理：_finish_solution 判为读数不全都跳过？
         # 不会——先裁中间洞以外只剩尾部才致命；这里保持与导出一致：读数逐个收，
@@ -400,7 +456,7 @@ def _parse_solutions(grid, warnings):
         done = _finish_solution(k, s, warnings, '溶液数据第 %d 行' % k)
         if done:
             rows.append(done)
-    return rows
+    return rows, roles['mode']
 
 
 # ---------------------------------------------------------------- csv 长表
@@ -425,6 +481,7 @@ def _read_csv(raw, cfg, data_patch, found, warnings):
             % ('、'.join(CSV_KEYS), '、'.join(_text(c) for c in rows[0][:6]),
                _entry_hint()))
     sols = {}
+    sol_mode = None                    # 表头推出的 mass_mode（含 'legacy'）
     for r in rows[1:]:
         kind = _text(r[0])
         if kind == '说明':
@@ -457,11 +514,17 @@ def _read_csv(raw, cfg, data_patch, found, warnings):
                         lst.append(val)
                     else:
                         lst[idx - 1] = val
-            elif colkey in ('m1', 'm2'):
-                field = {'m1': 'm1', 'm2': 'm2'}[colkey]
-                if val is not None:
-                    sols[no] = sols.get(no, {})
-                    sols[no][field] = val
+            else:
+                field, mode = _SOL_MASS_HEADERS.get(colkey, (None, None))
+                if field:
+                    if mode == 'legacy':
+                        if sol_mode not in ('total', 'cyclohexane'):
+                            sol_mode = 'legacy'
+                    elif mode:
+                        sol_mode = mode
+                    if val is not None:
+                        sols[no] = sols.get(no, {})
+                        sols[no][field] = val
             # x(算出)/ε(算出) 等其余列：换算值，不取（口径 3）
     ordered = []
     for no in sorted(sols):
@@ -472,7 +535,7 @@ def _read_csv(raw, cfg, data_patch, found, warnings):
             ordered.append(done)
     if not ordered:
         raise ImportDataError('csv 里没有读到任何完整的溶液行。%s' % _entry_hint())
-    return ordered
+    return ordered, sol_mode
 
 
 # ---------------------------------------------------------------- 对外接口
@@ -497,7 +560,7 @@ def read(name, raw, base_data=None):
     found = set()
 
     if fmt == 'csv':
-        sols = _read_csv(raw, cfg, data_patch, found, warnings)
+        sols, sol_mode = _read_csv(raw, cfg, data_patch, found, warnings)
         sheets = ['说明', '溶液数据']
     else:
         grids = _read_xlsx(raw)
@@ -531,12 +594,37 @@ def read(name, raw, base_data=None):
             raise ImportDataError('数据表里没有「%s」表（现有工作表：%s）。%s'
                                   % (SHEET_SOLUTIONS, '、'.join(grids.keys()),
                                      _entry_hint()))
-        sols = _parse_solutions(sol_grid, warnings)
+        sols, sol_mode = _parse_solutions(sol_grid, warnings)
         sheets = [n for n in (SHEET_INFO, SHEET_SOLUTIONS, SHEET_RESULT)
                   if _find_sheet(grids, n)]
 
-    missing = [_INFO_LABELS[spec[1]] for key, spec in _INFO_MAP.items()
-               if key not in found]
+    # mass_mode：**以溶液表第二列表头为准**（导出端按口径写「溶液总质量 /g」
+    # 或「环己烷质量 /g」）；说明表里的「第二项称量口径」行只是同一信息的
+    # 备份（旧版没写表头口径时兜底）。只认出旧 m₁/m₂ 表头时，按当年口径
+    # 'total' 读回并在 warnings 里说明。
+    if sol_mode in ('total', 'cyclohexane'):
+        cfg['mass_mode'] = sol_mode
+    elif sol_mode == 'legacy':
+        cfg.setdefault('mass_mode', 'total')
+        warnings.append('溶液表是旧版 m₁/m₂ 表头：第二列按「溶液总质量」口径'
+                        '（mass_mode=total）读回；若那份表第二列称的是'
+                        '环己烷质量，请改口径后重新计算')
+    elif 'mass_mode' not in cfg:
+        warnings.append('没能从数据表认出第二项称量口径（mass_mode）：'
+                        '沿用当前界面的值')
+
+    # 同一个字段可以有多个标签别名（新旧导出表都认）：
+    # 只要该路径被任一别名命中就算齐，否则会把别名当成「缺行」。
+    hit_paths = {tuple(_INFO_MAP[k][1]) for k in found if k in _INFO_MAP}
+    missing = []
+    seen_paths = set()
+    for key, spec in _INFO_MAP.items():
+        path = tuple(spec[1])
+        if path in seen_paths or path in hit_paths:
+            seen_paths.add(path)
+            continue
+        seen_paths.add(path)
+        missing.append(_INFO_LABELS[spec[1]])
     if missing:
         warnings.append('数据表里缺少：%s；这些项沿用当前界面的值' % '、'.join(missing))
 
@@ -552,6 +640,7 @@ def read(name, raw, base_data=None):
     data['solutions'] = sols
 
     info = dict(sheets=sheets, format=fmt,
+                mass_mode=cfg.get('mass_mode'),
                 counts={'solutions': len(sols)},
                 repeat={'solutions': max([len(s['c_sample']) for s in sols] + [0]),
                         'rho': max([len(_as_list(s['rho'])) for s in sols] + [0]),

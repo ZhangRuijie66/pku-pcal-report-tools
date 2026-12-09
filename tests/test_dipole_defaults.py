@@ -60,7 +60,9 @@ REP = 2        # c_empty / 溶液 c_sample / 环己烷 c_sample / pycno.mw 的�
 
 
 def _blank_row(rho_cells=REP):
-    return {'m1': None, 'm2': None, 'c_sample': [None] * REP,
+    # 2026-12 起溶液称量键名自解释：m_butanol（正丁醇质量）/ m_solvent
+    # （第二项称量，是什么由 config 的 mass_mode 决定）
+    return {'m_butanol': None, 'm_solvent': None, 'c_sample': [None] * REP,
             'rho': [None] * rho_cells}
 
 
@@ -77,8 +79,12 @@ SHELL_SHAPE = EMPTY_SHAPE
 
 
 def _all_blank_rows(rows):
-    """溶液行全是空白（每个字段 None / 数组每个格子 None，ρ 现在是数组）。"""
-    return all(r['m1'] is None and r['m2'] is None
+    """溶液行全是空白（每个字段 None / 数组每个格子 None，ρ 现在是数组）。
+
+    纪律不变：补的只能是 None 空位——不许拿示例数值回填（见各用例对
+    SAMPLE_MARKERS / 具体读数的 assertNotIn / assertIsNone）。
+    """
+    return all(r['m_butanol'] is None and r['m_solvent'] is None
                and all(v is None for v in (r['rho'] if isinstance(
                    r['rho'], (list, tuple)) else [r['rho']]))
                and r['c_sample'] and all(v is None for v in r['c_sample'])
@@ -193,7 +199,7 @@ class DipoleDefaultDataTests(unittest.TestCase):
             self.assertIsNone(r[key], '%s 应为 null（还没有数据）' % key)
         # 结果里的溶液行同样按示例规模铺开（空白占位行保留、不毁行号）
         self.assertEqual(len(r['solutions']), SOL_N)
-        self.assertTrue(all(row['m1'] is None and row['filled'] is False
+        self.assertTrue(all(row['m_butanol'] is None and row['filled'] is False
                             for row in r['solutions']), r['solutions'])
         # 警告卡第一句是「尚未录入」的人话；空壳不许再制造技术噪声
         self.assertTrue(any('尚未录入' in w for w in s['warnings']),
@@ -342,7 +348,8 @@ class DipoleDefaultDataTests(unittest.TestCase):
         # 残缺行与空白行都保留在表里（缺的是 null，不是示例值）；
         # 警告按「填过读数的 3 行」统计：不全的是残缺那 1 行，空行不算。
         self.assertEqual(len(s['data']['solutions']), 4)
-        self.assertIsNone(s['data']['solutions'][2]['m2'])
+        # 旧键 m1/m2 的输入被 normalize 归到新键（dipole._pick 兼容层）
+        self.assertIsNone(s['data']['solutions'][2]['m_solvent'])
         # ρ 现在是平行读数数组：残缺行没填的 ρ 只有 None 空格（不是示例值），
         # 填过的行按位保留单个读数
         self.assertTrue(all(v is None for v in
@@ -391,7 +398,7 @@ class DipoleDefaultDataTests(unittest.TestCase):
         cyc = s['data']['cyclo']['c_sample']
         self.assertTrue(len(cyc) >= 1 and all(v is None for v in cyc), cyc)
         sols = s['data']['solutions']
-        self.assertTrue(all(r['m1'] is None and r['m2'] is None
+        self.assertTrue(all(r['m_butanol'] is None and r['m_solvent'] is None
                             and all(v is None for v in
                                     (r['rho'] if isinstance(
                                         r['rho'], (list, tuple))
@@ -439,10 +446,11 @@ class DipoleDefaultDataTests(unittest.TestCase):
         self.assertEqual(n({'pycno': {'m0': '—'}})['pycno'],
                          {'m0': None, 'mw': [None, None], 'mB': None})
         # 残缺溶液行：保留可解析的部分、空位按位留 None（不是 6.70/0.77875
-        # 那种示例补位），行本身也不许被丢弃
+        # 那种示例补位），行本身也不许被丢弃；旧键 m1 输入归到新键
         row = n({'solutions': [{'m1': 6.70, 'c_sample': ['6.70', 'x', '']}]})
         self.assertEqual(row['solutions'],
-                         [{'m1': 6.7, 'm2': None, 'c_sample': [6.7, None, None],
+                         [{'m_butanol': 6.7, 'm_solvent': None,
+                           'c_sample': [6.7, None, None],
                            'rho': [None, None]}])
         # 整行皆空 = 界面上刚点「+ 添加一行」还没填 → **保留**（旧版丢掉它，
         # 于是「只剩一行空白时加不了第二行」）；只保留输入的行数，不补到示例
@@ -520,9 +528,12 @@ class DipoleDefaultDataTests(unittest.TestCase):
         # readData 不再过滤空行（旧版这句是「加不了第二行」的直接原因）
         self.assertNotIn('if (row.m1 != null || row.m2 != null',
                          src, 'readData 又偷偷把空行滤掉了')
-        # addRow 加的是「带空位格子」的行：c_sample 两个 None 占位保列数
-        self.assertIn("c_sample: [null, null], rho: null }", src,
+        # addRow 加的是「带空位格子」的行：c_sample/rho 各两个 None 占位保列数
+        self.assertIn("c_sample: [null, null], rho: [null, null]", src,
                       'addRow 的空行没有保留平行读数格子')
+        # 空行的称量键也必须是新键名（m1/m2 只剩兼容层在读）
+        self.assertIn('m_butanol: null, m_solvent: null', src,
+                      'addRow 空行还在写旧键 m1/m2')
 
 
 if __name__ == '__main__':

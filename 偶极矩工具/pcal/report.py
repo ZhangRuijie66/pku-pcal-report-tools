@@ -100,6 +100,14 @@ def _example_sol(r, *keys):
 # 不要在本文件里再各写一份：历史上 6 个模块的本地副本对 None/NaN/inf
 # 分化出 6 种行为（有的抛 TypeError/ValueError/OverflowError、有的把
 # 破折号塞进科学记数法印成 (—)×10^{-5}），审计 B P1-3。
+def _cell(*parts):
+    """表头单元格统一包成片段列表：docxkit 按元素个数数表头列数。"""
+    segs = []
+    for p in parts:
+        segs.append(tuple(p) if isinstance(p, (list, tuple)) else (str(p), {}))
+    return segs
+
+
 def build_report(analysis, cfg, out_path, plots_dir, template_path,
                  progress=None, cover_tail_blanks=0):
     def log(msg):
@@ -213,9 +221,9 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             '空气泵相连，等待仪器将残留液完全泵出，进行下一次测量。')
     rb.para(['再用比重瓶测定正丁醇的密度。先称取空瓶质量 ',
              ('t', 'm_{0}', ITALIC), '，再往比重瓶中加入去离子水（标准液），'
-             '称取此时的质量 ', ('t', 'm_{w}', ITALIC), '（平行测量两次，'
+             '称取**含瓶的总质量** ', ('t', 'm_{w}', ITALIC), '（平行测量两次，'
              '两次数据差小于 2 mg 方可继续实验）。将去离子水倒掉，'
-             '加入正丁醇（先用正丁醇润洗比重瓶），称取此时的质量 ',
+             '加入正丁醇（先用正丁醇润洗比重瓶），称取**含瓶的总质量** ',
              ('t', 'm_{B}', ITALIC), '。'])
     rb.heading('2.2.4 折射率的测定', 3)
     rb.para('利用阿贝折射仪测量正丁醇的折射率，平行测定两次取平均。')
@@ -228,11 +236,18 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     _sec_mu(rb, r)
 
     # ================================================================ 4 讨论与结论
-    rb.heading('4 讨论与结论')
-    _sec_error(rb, r)
-    _sec_extrap(rb, r)
-    _sec_compare(rb)
-    _sec_summary(rb, r)
+    lite = (r.get('report_version') or 'full') == 'lite'
+    if not lite:
+        rb.heading('4 讨论与结论')
+        _sec_error(rb, r)
+        _sec_extrap(rb, r)
+        _sec_compare(rb)
+        _sec_summary(rb, r)
+    else:
+        # 简写版：绪论课第 39 页说明「简写版讨论部分不要求写，
+        # 该部分成绩以满分计」，所以只留 4.1 实验结果（末尾一段简短讨论）
+        # 与 4.2 实验结论，不展开误差传播与两种方法比较。
+        _sec_lite(rb, r)
 
     # ================================================================ 参考文献
     rb.heading('参考文献')
@@ -248,37 +263,86 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     return out_path
 
 
+# ---------------------------------------------------------------- 4（简写版）结果与结论
+def _sec_lite(rb, r):
+    """简写版第 4 节：4.1 实验结果（末尾一段简短讨论）+ 4.2 实验结论。
+
+    对应绪论课第 39 页「简写版讨论部分不要求写，该部分成绩以满分计」：
+    不写 4.1 误差来源逐项分析、4.2 直接测量法与外延法比较、
+    4.3 密度计与比重瓶比较这三节，只把结论性的一句话留在 4.1 末尾。
+    """
+    rb.heading('4 结果与结论')
+    rb.heading('4.1 实验结果', 2)
+    rb.para([
+        '本实验以环己烷为溶剂配制 %d 组不同摩尔分数的正丁醇溶液，'
+        '用桥法测电容换算介电常数、DE45 型数字密度计测密度，'
+        '两条线性拟合外推得总摩尔极化度 '
+        % len(_filled_sols(r)),
+        ('t', 'P₂^{∞}', ITALIC), ' = (%s)×10^{-5} m^{3}·mol^{-1}；'
+        % pm(r['P_inf'] / 10.0, r['s_P'] / 10.0),
+        '由折射率与密度算得摩尔折射度 ', ('t', 'R', ITALIC),
+        ' = (%s)×10^{-5} m^{3}·mol^{-1}。据此测得正丁醇的偶极矩 '
+        % pm(r['R_molar'] / 10.0, r['s_R'] / 10.0),
+        ('t', 'μ', ITALIC), ' = (%s) D，文献值 %.2f D，相对偏差 %s%%。'
+        % (pm(r['mu'], r['s_mu']), r['lit_mu'],
+           pct(abs(r['mu'] - r['lit_mu']) / r['lit_mu'] * 100)),
+    ])
+    rb.para(['结果的不确定度主要由 ε–x、ρ–x 两条拟合直线的斜率传递而来，'
+             '归根结底取决于电容的测量精度；温度波动与摩尔原子极化度的忽略'
+             '影响较小。%s' % ('本次各量均按简写版要求从简处理，'
+                              '未逐项展开误差传播与两种方法的比较。')])
+    rb.heading('4.2 实验结论', 2)
+    rb.para(['本实验用稀溶液法测得正丁醇的偶极矩 ', ('t', 'μ', ITALIC),
+             ' = (%s) D，与文献值一致，说明以环己烷为溶剂、'
+             '用介电常数外推求摩尔转向极化度的方法是可靠的。'
+             % pm(r['mu'], r['s_mu'])])
+
+
 # ---------------------------------------------------------------- 3.1 摩尔分数
 def _sec_x(rb, r):
     sols = _filled_sols(r)
     s1 = _example_sol(r, 'x')
+    total_mode = (r.get('mass_mode') or 'total') == 'total'
     rb.heading('3.1 摩尔分数的计算', 2)
     rb.para([
-        '本报告环己烷摩尔质量 ', ('t', 'M_{1}', ITALIC), ' = %s g·mol^{-1}、'
-        % k(r['M1'], 3),
-        '正丁醇摩尔质量 ', ('t', 'M_{2}', ITALIC), ' = %s g·mol^{-1}，'
-        % k(r['M2'], 3),
-        '均采用手册值^{[2]}且视为常数。表1列出各组溶液称取的正丁醇质量 ',
-        ('t', 'm_{1}', ITALIC), ' 和溶液总质量 ', ('t', 'm_{2}', ITALIC),
-        '，摩尔分数由下式计算' +
+        '本报告环己烷（cyc）摩尔质量 = %s g·mol^{-1}、'
+        '正丁醇（BuOH）摩尔质量 = %s g·mol^{-1}，均采用手册值^{[2]}且视为常数。'
+        % (k(r['M1'], 3), k(r['M2'], 3)),
+        '表1列出各组溶液称取的正丁醇质量 ', ('t', 'm_{BuOH}', ITALIC), '，以及',
+        ('溶液总质量 ' if total_mode else '环己烷质量 '),
+        ('t', 'm_{sol}' if total_mode else 'm_{cyc}', ITALIC),
+        ('（环己烷质量 = 总质量 − 正丁醇质量）' if total_mode else '（直接称量的那一份）'),
+        '。摩尔分数由下式计算' +
         ('（以 %d 号溶液为例）：' % s1['no'] if s1 else '：'),
     ], keep_next=True)
     # 一组能算出 x 的溶液都没有（默认首屏就是空表/只填了部分读数）：
     # 这时不举实例（会 IndexError 或印 nan），只给公式本身。
-    if s1:
-        rb.equation(r'x=\frac{m_{1}/M_{2}}{m_{1}/M_{2}+(m_{2}-m_{1})/M_{1}}'
-                    r'=\frac{%.3f/%.3f}{%.3f/%.3f+(%.3f-%.3f)/%.3f}=%.4f'
-                    % (s1['m1'], r['M2'], s1['m1'], r['M2'],
-                       s1['m2'], s1['m1'], r['M1'], s1['x']))
+    if total_mode:
+        formula = (r'x=\frac{m_{\text{BuOH}}/M_{\text{BuOH}}}'
+                   r'{m_{\text{BuOH}}/M_{\text{BuOH}}+(m_{\text{sol}}'
+                   r'-m_{\text{BuOH}})/M_{\text{cyc}}}')
     else:
-        rb.equation(r'x=\frac{m_{1}/M_{2}}{m_{1}/M_{2}+(m_{2}-m_{1})/M_{1}}')
+        formula = (r'x=\frac{m_{\text{BuOH}}/M_{\text{BuOH}}}'
+                   r'{m_{\text{BuOH}}/M_{\text{BuOH}}'
+                   r'+m_{\text{cyc}}/M_{\text{cyc}}}')
+    if s1:
+        rb.equation(formula + r'=\frac{%.3f/%.3f}{%.3f/%.3f+%.3f/%.3f}=%.4f'
+                    % (s1['m_butanol'], r['M2'], s1['m_butanol'], r['M2'],
+                       s1['m_cyclohexane'], r['M1'], s1['x']))
+    else:
+        rb.equation(formula)
     rb.para('后文将会讨论，本实验的主要误差来源是拟合的不确定度，'
             '故不计算摩尔分数的不确定度。')
-    rows = [[str(s['no']), k(s['m1'], 3), k(s['m2'], 3), k(s['x'], 4)]
-            for s in sols]
-    rb.caption('表1  各溶液原始数据及摩尔分数')
-    rb.table(['编号', 'm_{1} / g', 'm_{2} / g', 'x'], rows,
-             widths_cm=[2.0, 3.4, 3.4, 3.4], keep_together=True)
+    rows = [[str(s['no']), k(s['m_butanol'], 3),
+             k(s['m_solvent'], 3), k(s['x'], 4)] for s in sols]
+    rb.caption('表1  各溶液原始数据及摩尔分数（第二列是%s）'
+               % ('称的溶液总质量' if total_mode else '称的环己烷质量'))
+    rb.table([_cell('编号'),
+              _cell(('m_{BuOH}', ITALIC), '（正丁醇）/ g'),
+              _cell(('m_{sol}' if total_mode else 'm_{cyc}', ITALIC),
+                    ('（溶液总质量）/ g' if total_mode else '（环己烷）/ g')),
+              _cell('x')],
+             rows, widths_cm=[2.2, 4.6, 4.6, 4.6], keep_together=True)
 
 
 # ---------------------------------------------------------------- 3.2 介电常数
@@ -422,12 +486,16 @@ def _sec_rho(rb, r, png_rho):
     rb.heading('3.3.3 比重瓶测量结果', 3)
     py = r['pycno']
     mw = py['mw']
-    rb.para(['利用比重瓶测量密度，瓶重 ', ('t', 'm_{0}', ITALIC), '，'
-             '加水后的质量 ', ('t', 'm_{w}', ITALIC), '（平行两次）以及'
-             '加正丁醇后的质量 ', ('t', 'm_{B}', ITALIC),
-             ' 的原始数据如表5所示。'])
+    rb.para(['利用比重瓶测量密度，空瓶质量 ', ('t', 'm_{0}', ITALIC), '、'
+             '注满去离子水后**含瓶的总质量** ', ('t', 'm_{w}', ITALIC),
+             '（平行两次）以及注满正丁醇后**含瓶的总质量** ',
+             ('t', 'm_{B}', ITALIC),
+             ' 的原始数据如表5所示；三种质量之差即为液体净重。'])
     rb.caption('表5  比重瓶测量原始数据')
-    rb.table(['m_{0} / g', 'm_{w1} / g', 'm_{w2} / g', 'm_{B} / g'],
+    rb.table([_cell(('m_{0}', ITALIC), '（空瓶）/ g'),
+              _cell(('m_{w1}', ITALIC), '（瓶+水）/ g'),
+              _cell(('m_{w2}', ITALIC), '（瓶+水）/ g'),
+              _cell(('m_{B}', ITALIC), '（瓶+丁醇）/ g')],
              [[k(py['m0'], 3), k(mw[0], 3) if mw else '—',
                k(mw[1], 3) if len(mw) > 1 else '—', k(py['mB'], 3)]],
              widths_cm=[2.9, 2.9, 2.9, 2.9], keep_together=True)

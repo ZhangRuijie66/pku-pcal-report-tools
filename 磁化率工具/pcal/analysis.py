@@ -9,7 +9,13 @@
 from . import magnetic
 
 
-def run_analysis(data_dict):
+def run_analysis(data_dict, cfg=None):
+    """计算入口。
+
+    ``cfg`` 只用于把 ``report_version``（完整版 / 简写版报告）带进结果，
+    不参与任何数值计算；不传时按 'full'。旧调用 ``run_analysis(data)``
+    与钉值回归基准完全不受影响。
+    """
     results = magnetic.process_all(data_dict)
     norm = magnetic.normalize(data_dict)
 
@@ -83,6 +89,7 @@ def run_analysis(data_dict):
         'temperature_C': results['temperature_C'],
         'temperature_K': results['temperature_K'],
         'chi_std': results['chi_std'],
+        'report_version': magnetic.report_version_of(cfg),
         'raw': norm,
         'rows': rows,
         'by_sample': results['by_sample'],

@@ -49,6 +49,13 @@ def water_density(t_c):
             + p[4] * t ** 4 + p[5] * t ** 5)
 
 
+def _pick(row, new_key, old_key):
+    """读质量字段：优先新键名，兼容旧数据/旧导出表里的 m1/m2。"""
+    row = row or {}
+    v = row.get(new_key)
+    return v if v not in (None, '') else row.get(old_key)
+
+
 def _any_num(vals):
     """这组读数里是否有任何一个能解析成数字（数组/标量都吃）。"""
     if not isinstance(vals, (list, tuple)):
@@ -108,15 +115,15 @@ def sample_data():
         'c_empty': [4.05, 4.05],
         'cyclo': {'c_sample': [6.51, 6.51], 'rho': [0.77845]},
         'solutions': [
-            {'m1': 0.496, 'm2': 11.488, 'c_sample': [6.70, 6.70],
+            {'m_butanol': 0.496, 'm_solvent': 11.488, 'c_sample': [6.70, 6.70],
              'rho': [0.77875]},
-            {'m1': 0.804, 'm2': 11.501, 'c_sample': [6.87, 6.87],
+            {'m_butanol': 0.804, 'm_solvent': 11.501, 'c_sample': [6.87, 6.87],
              'rho': [0.77920]},
-            {'m1': 1.018, 'm2': 11.508, 'c_sample': [7.00, 7.00],
+            {'m_butanol': 1.018, 'm_solvent': 11.508, 'c_sample': [7.00, 7.00],
              'rho': [0.77953]},
-            {'m1': 1.225, 'm2': 11.507, 'c_sample': [7.14, 7.14],
+            {'m_butanol': 1.225, 'm_solvent': 11.507, 'c_sample': [7.14, 7.14],
              'rho': [0.77987]},
-            {'m1': 1.534, 'm2': 11.526, 'c_sample': [7.36, 7.36],
+            {'m_butanol': 1.534, 'm_solvent': 11.526, 'c_sample': [7.36, 7.36],
              'rho': [0.78042]},
         ],
         'butanol': {'rho_de45': [0.80955], 'n': 1.3988},
@@ -167,6 +174,17 @@ def _div(num_, den):
 # ---------------------------------------------------------------- 空数据
 #: 平行读数默认格子数：电容与密度都是测两次（2026-12-09 用户口径）。
 REP_CELLS = {'c_sample': 2, 'rho': 2, 'c_empty': 2, 'mw': 2}
+
+#: 溶液称量的第二项是什么：'total' = 溶液总质量（默认，m(环己烷)=总重−丁醇）；
+#: 'cyclohexane' = 直接称的环己烷质量（总重=两者相加）。
+MASS_MODES = ('total', 'cyclohexane')
+MASS_MODE_LABEL = {'total': '溶液总质量', 'cyclohexane': '环己烷质量'}
+
+#: 报告版本：'full' 完整版（含 4 讨论与结论全部小节）；
+#: 'lite' 简写版（不单列讨论，4 只有「实验结果 + 实验结论」，
+#: 绪论课第 39 页说明简写版的讨论部分不要求写、该部分成绩按满分计）。
+REPORT_VERSIONS = ('full', 'lite')
+REPORT_VERSION_LABEL = {'full': '完整版', 'lite': '简写版'}
 
 
 def _pad_to(vals, n):
@@ -237,7 +255,8 @@ def _row_has_reading(row):
     「读数不全 / 拟合退化」这类噪声（与双液系同口径，2026-12）。
     """
     row = row or {}
-    if any(_num(row.get(k)) is not None for k in ('m1', 'm2')):
+    if any(_num(row.get(k)) is not None
+           for k in ('m_butanol', 'm_solvent', 'm1', 'm2')):
         return True
     if _any_num(row.get('rho')):      # ρ 现在是平行读数数组
         return True
@@ -266,7 +285,8 @@ def is_empty_data(data):
         return False
     for s in (data.get('solutions') or []):
         s = s or {}
-        if (any(_num(s.get(k)) is not None for k in ('m1', 'm2'))
+        if (any(_num(s.get(k)) is not None
+                for k in ('m_butanol', 'm_solvent', 'm1', 'm2'))
                 or _any_num(s.get('rho'))):
             return False
         if any_num(s.get('c_sample')):
@@ -335,7 +355,8 @@ def normalize_data(data):
     sols = []
     for s in src_sols:
         s = s or {}
-        sols.append({'m1': _num(s.get('m1')), 'm2': _num(s.get('m2')),
+        sols.append({'m_butanol': _num(_pick(s, 'm_butanol', 'm1')),
+                     'm_solvent': _num(_pick(s, 'm_solvent', 'm2')),
                      'c_sample': arr(s.get('c_sample'),
                                      shell['solutions'][0]['c_sample']),
                      'rho': arr(s.get('rho'),
@@ -510,8 +531,12 @@ def analyze(data, cfg=None):
     """
     cfg = cfg or {}
     data = normalize_data(data)
-    M1 = _f(cfg.get('M1') or 84.159)
-    M2 = _f(cfg.get('M2') or 74.121)
+    M1 = _f(cfg.get('M_cyclohexane') or cfg.get('M1') or 84.159)
+    M2 = _f(cfg.get('M_butanol') or cfg.get('M2') or 74.121)
+    # 第二项称量是什么：'total' 溶液总质量 / 'cyclohexane' 环己烷质量
+    mass_mode = (cfg.get('mass_mode') or 'total')
+    if mass_mode not in MASS_MODES:
+        mass_mode = 'total'
     s_n = _f(cfg.get('sigma_n') or 0.0002)
     s_rho2 = _f(cfg.get('sigma_rho2') or 0.00002)
     s_c_hyp = _f(cfg.get('sigma_c_check') or 0.01)
@@ -530,7 +555,8 @@ def analyze(data, cfg=None):
     C_dist = c_empty - C0
 
     # sols 是「界面有什么就摆什么」（**空白占位行也原样保留**、缺的量为 NaN，
-    # 供报告表格按行对齐显示「—」）；xs/epss/rhos 只收 m₁/m₂/ρ/C′样 齐全的行——
+    # 供报告表格按行对齐显示「—」）；xs/epss/rhos 只收「正丁醇质量/环己烷质量/
+    # 密度/C′样」齐全的行——
     # 拿半截数据去拟合出来的 ε₁、ρ₁ 会污染 A/B/C 一直到 μ。
     # filled 标记该行是否填过任何读数：警告统计只数填过数的行，
     # 默认铺的 5 行空表不许制造「读数不全 / 拟合退化」噪声（2026-12 口径）。
@@ -540,20 +566,27 @@ def analyze(data, cfg=None):
     c_first = None
     for i, s in enumerate(data['solutions'], 1):
         c_mean = _mean(s['c_sample'])
-        m1, m2 = s['m1'], s['m2']
+        m_butanol, m_solvent = s['m_butanol'], s['m_solvent']
+        # 环己烷质量：总质量口径下相减得到，环己烷口径下就是称量值本身
+        m_cyclohexane = (None if m_butanol is None or m_solvent is None
+                         else (m_solvent - m_butanol if mass_mode == 'total'
+                               else m_solvent))
         rho = _mean(s['rho'])      # 密度也是平行读数，取平均后进 ρ–x 拟合
         filled = _row_has_reading(s)
         n_filled += 1 if filled else 0
-        complete = None not in (m1, m2, rho, c_mean) and (
-            (m1 / M2) + ((m2 - m1) / M1) != 0)
+        complete = None not in (m_butanol, m_cyclohexane, rho, c_mean) and (
+            (m_butanol / M2) + (m_cyclohexane / M1) != 0)
         if complete:
-            x = _div(m1 / M2, (m1 / M2) + (m2 - m1) / M1)
+            x = _div(m_butanol / M2,
+                     (m_butanol / M2) + (m_cyclohexane / M1))
             eps = _div(c_mean - C_dist, C0)
             if c_first is None:
                 c_first = c_mean
         else:
             x = eps = float('nan')
-        sols.append({'no': i, 'm1': m1, 'm2': m2, 'x': x,
+        sols.append({'no': i, 'm_butanol': m_butanol,
+                     'm_solvent': m_solvent, 'm_cyclohexane': m_cyclohexane,
+                     'x': x,
                      'c_mean': _f(c_mean), 'rho': _f(rho), 'eps': eps,
                      'filled': filled})
         if complete:
@@ -709,6 +742,10 @@ def analyze(data, cfg=None):
 
     return {
         'T_c': T_c, 'T_K': T_K, 'M1': M1, 'M2': M2,
+        'mass_mode': mass_mode, 'mass_mode_label': MASS_MODE_LABEL[mass_mode],
+        'report_version': ('lite' if str(cfg.get('report_version') or 'full') == 'lite'
+                           else 'full'),
+        'mass_mode': mass_mode, 'mass_mode_label': MASS_MODE_LABEL[mass_mode],
         'eps_cyc': eps_cyc,
         'c_empty': c_empty, 'c_cyc': c_cyc,
         'rho_cyc_measured': _mean(data['cyclo']['rho']),

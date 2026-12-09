@@ -555,11 +555,13 @@ def _parse_workbook(fobj):
             if 1 <= no <= 20 and len(nums) >= 4:
                 # 数据处理表布局：m1, m2, x(算好), ρ, C'样 —— nums 里第 3 个是 x
                 if len(nums) >= 5 and 0.005 < nums[2] < 0.5:
-                    out['solutions'].append({'m1': nums[0], 'm2': nums[1],
+                    out['solutions'].append({'m_butanol': nums[0],
+                                             'm_solvent': nums[1],
                                              'rho': [nums[3]],
                                              'c_sample': [nums[4]]})
                 else:
-                    out['solutions'].append({'m1': nums[0], 'm2': nums[1],
+                    out['solutions'].append({'m_butanol': nums[0],
+                                             'm_solvent': nums[1],
                                              'rho': [nums[2]],
                                              'c_sample': [nums[3]]})
     return out
@@ -568,7 +570,7 @@ def _parse_workbook(fobj):
 def _parse_text(text):
     """两列/多列文本：m1, m2（称量）或 C'样（电容）。"""
     rows = dipole.parse_numeric_rows(text)
-    return {'solutions': [{'m1': r[0], 'm2': r[1]} for r in rows],
+    return {'solutions': [{'m_butanol': r[0], 'm_solvent': r[1]} for r in rows],
             'cyclo': None, 'butanol': None}
 
 

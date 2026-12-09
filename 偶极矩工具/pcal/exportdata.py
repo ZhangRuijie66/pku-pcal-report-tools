@@ -3,7 +3,10 @@
 
 xlsx：多工作表——说明 / 溶液数据 / 结果；
       说明 = 封面 + 处理参数 + 全部原始实测（温度、C′空、环己烷、正丁醇、比重瓶）
-      + 常数出处；溶液数据 = 每组溶液的称量 m₁/m₂、平行电容读数 C′样1…C′样n、
+      + 常数出处；溶液数据 = 每组溶液的称量「正丁醇质量 / 第二项称量」
+      （第二列标题跟着 mass_mode 走：'total' 写「溶液总质量」、
+      'cyclohexane' 写「环己烷质量」，回读端据此还原 mass_mode）、
+      平行电容读数 C′样1…C′样n、
       平行密度读数 ρ₁…ρm（单次读数只写一列 ρ；x、ε 两列是换算值，只作展示）；
       结果 = 拟合与最终量。
       电容与密度都是**平行读数数组**（2026-12-09 口径：都测两次），
@@ -87,7 +90,8 @@ def _inputs(an):
         return inp
     sols = []
     for s in an.get('solutions') or []:
-        sols.append({'m1': s.get('m1'), 'm2': s.get('m2'),
+        sols.append({'m_butanol': _mass_pair(s, 'm_butanol', 'm1'),
+                     'm_solvent': _mass_pair(s, 'm_solvent', 'm2'),
                      'c_sample': [s.get('c_mean')], 'rho': s.get('rho')})
     py = an.get('pycno') or {}
     cyc = [an.get('c_cyc')] if _isnum(an.get('c_cyc')) else []
@@ -102,11 +106,39 @@ def _inputs(an):
     }
 
 
+def _mass_pair(row, new_key, old_key):
+    """溶液称量字段：新键（m_butanol/m_solvent）优先，旧键 m1/m2 兜底。
+
+    与内核 dipole._pick 同口径：界面数据、旧草稿、旧分析结果都能导出。
+    """
+    row = row or {}
+    v = row.get(new_key)
+    return v if v is not None else row.get(old_key)
+
+
+def _mass_of(raw, s, new_key, old_key):
+    """导出单元格取值：原始输入 raw 优先，退回分析结果行 s（都吃新旧键）。"""
+    v = _mass_pair(raw, new_key, old_key)
+    return v if v is not None else _mass_pair(s, new_key, old_key)
+
+
+def mass_mode_of(an):
+    """第二项称量的口径：analyze 返回里已归一化，退回 config，再兜底 'total'。"""
+    an = an or {}
+    mode = an.get('mass_mode') or (an.get('config') or {}).get('mass_mode') \
+        or 'total'
+    return mode if mode in dipole.MASS_MODES else 'total'
+
+
 # ---------------------------------------------------------------- 表结构
 def _sheet_info(an):
     """说明：封面、处理参数（回读进 config）、原始实测（回读进 data）、常数出处。"""
     cfg = an.get('config') or {}
     inp = _inputs(an)
+    mode = mass_mode_of(an)
+    version = ('lite' if (an.get('report_version')
+                          or cfg.get('report_version') or 'full') == 'lite'
+               else 'full')
     cyc = inp.get('cyclo') or {}
     but = inp.get('butanol') or {}
     py = inp.get('pycno') or {}
@@ -123,14 +155,21 @@ def _sheet_info(an):
         ['室温 /℃', _num(cfg.get('room_temp'), 2)],
         ['大气压强 /kPa', _num(cfg.get('pressure'), 2)],
         # ---- 处理参数（config）
-        ['M₁（环己烷）/(g·mol⁻¹)', _num(cfg.get('M1'), 5)],
-        ['M₂（正丁醇）/(g·mol⁻¹)', _num(cfg.get('M2'), 5)],
+        ['M₁（环己烷）/(g·mol⁻¹)',
+         _num(cfg.get('M_cyclohexane', cfg.get('M1')), 5)],
+        ['M₂（正丁醇）/(g·mol⁻¹)',
+         _num(cfg.get('M_butanol', cfg.get('M2')), 5)],
         ['μ 文献值 /D', _num(cfg.get('lit_mu'), 4)],
         ['σ_n（假设）', _num(cfg.get('sigma_n'), 7)],
         ['σ_ρ₂（假设）/(g·cm⁻³)', _num(cfg.get('sigma_rho2'), 7)],
         ['电容误差假设 σ_C′ /pF', _num(cfg.get('sigma_c_check'), 6)],
         ['温度波动假设 σ_T /℃', _num(cfg.get('sigma_T_check'), 6)],
         ['原子极化度占比', _num(cfg.get('P_atom_frac'), 6)],
+        # 口径类选项：溶液数据表头也带同样信息，两边必须一致（回读以表头优先）
+        ['第二项称量口径（mass_mode）', '%s（%s）'
+         % (dipole.MASS_MODE_LABEL[mode], mode)],
+        ['报告版本（report_version）', '%s（%s）'
+         % (dipole.REPORT_VERSION_LABEL[version], version)],
         # ---- 原始实测（data）：注意这些属于 data 不属于 config，
         #      放错边会被 server._coerce 的白名单丢掉、静默不生效。
         ['实验温度 T /℃', _num(inp.get('T'), 2)],
@@ -139,9 +178,9 @@ def _sheet_info(an):
         ['环己烷 C′样 /pF', _join((cyc or {}).get('c_sample'), 3)],
         ['正丁醇 ρ(DE45) /(g·cm⁻³)', _join(but.get('rho_de45'), 6)],
         ['正丁醇 n_D', _num(but.get('n'), 5)],
-        ['比重瓶 m₀ /g', _num(py.get('m0'), 4)],
-        ['比重瓶 m_w（水）/g', _join(py.get('mw'), 4)],
-        ['比重瓶 m_B（正丁醇）/g', _num(py.get('mB'), 4)],
+        ['比重瓶 m₀（空瓶）/g', _num(py.get('m0'), 4)],
+        ['比重瓶 m_w（瓶+水）/g', _join(py.get('mw'), 4)],
+        ['比重瓶 m_B（瓶+正丁醇）/g', _num(py.get('mB'), 4)],
         # ---- 常数出处（只作说明，回读不认识也不报错）
         ['环己烷 ε_环 温度式', 'ε_环 = %.3f − %.4f·(T/K − %g)（手册线性式；'
          '本次 T 下 ε_环 = %.4f）' % (dipole.EPS_CYC_A, dipole.EPS_CYC_B,
@@ -173,10 +212,16 @@ def rho_headers(n):
     return ['ρ%d /(g·cm⁻³)' % (k + 1) for k in range(n)]
 
 
+def solvent_header(an):
+    """溶液表第二列标题：**含义跟着 mass_mode 走**，回读端据此还原口径。
+    （2026-12 用户口径：不要 m₁/m₂ 这种意义不清的符号。）"""
+    return '%s /g' % dipole.MASS_MODE_LABEL[mass_mode_of(an)]
+
+
 def solution_headers(an):
     """溶液数据表头（**平行列数由数据的最大读数个数决定，不写死**）。"""
     n_c, n_rho = _counts(an)
-    return (['#', 'm₁ /g', 'm₂ /g']
+    return (['#', '正丁醇质量 /g', solvent_header(an)]
             + ['C′样%d /pF' % (k + 1) for k in range(n_c)]
             + rho_headers(n_rho)
             + ['x（算出）', 'ε（算出）'])
@@ -203,8 +248,9 @@ def _sheet_solutions(an):
         # 密度与电容同口径：原始读数列表优先，没有才退回分析结果里的均值
         rr = _as_list(raw.get('rho')) or _as_list(s.get('rho'))
         rr = rr + [None] * (n_rho - len(rr))
-        rows.append([s.get('no', i), _num(raw.get('m1', s.get('m1')), 4),
-                     _num(raw.get('m2', s.get('m2')), 4)]
+        rows.append([s.get('no', i),
+                     _num(_mass_of(raw, s, 'm_butanol', 'm1'), 4),
+                     _num(_mass_of(raw, s, 'm_solvent', 'm2'), 4)]
                     + [_num(v, 3) for v in cs[:n_c]]
                     + [_num(v, 6) for v in rr[:n_rho]]
                     + [_num(s.get('x'), 6), _num(s.get('eps'), 5)])

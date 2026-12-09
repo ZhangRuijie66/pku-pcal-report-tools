@@ -164,18 +164,35 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
         <div class="field"><label>正丁醇 n</label><input type="number" step="0.0001" id="n_but"></div>
       </div>
       <div class="grid3">
-        <div class="field"><label>比重瓶 m₀ /g</label><input type="number" step="0.001" id="m0"></div>
-        <div class="field"><label>m_w（水）₁ /g</label><input type="number" step="0.001" id="mw_0"></div>
-        <div class="field"><label>m_w（水）₂ /g</label><input type="number" step="0.001" id="mw_1"></div>
-        <div class="field"><label>m_B（正丁醇）/g</label><input type="number" step="0.001" id="mB"></div>
+        <div class="field"><label>比重瓶 m₀（空瓶）/g</label><input type="number" step="0.001" id="m0"></div>
+        <div class="field"><label>m_w（瓶 + 水）₁ /g</label><input type="number" step="0.001" id="mw_0"></div>
+        <div class="field"><label>m_w（瓶 + 水）₂ /g</label><input type="number" step="0.001" id="mw_1"></div>
       </div>
+      <div class="grid3">
+        <div class="field"><label>m_B（瓶 + 正丁醇）/g</label><input type="number" step="0.001" id="mB"></div>
+      </div>
+      <p class="hint">m_w、m_B 都填**含瓶的总质量**（不是液体净重）：
+        ρ<sub>B</sub> = (m_B − m₀)/(m_w − m₀) × ρ<sub>w</sub>(T)，
+        净重由工具相减得到。m₀ 只称一次，m_w 平行两次。</p>
     </section>
 
     <section class="card">
       <h2>处理与文献值</h2>
       <div class="grid2">
-        <div class="field"><label>M₁（环己烷）/(g·mol⁻¹)</label><input type="number" step="0.001" id="M1"></div>
-        <div class="field"><label>M₂（正丁醇）/(g·mol⁻¹)</label><input type="number" step="0.001" id="M2"></div>
+        <div class="field"><label>环己烷摩尔质量 /(g·mol⁻¹)</label><input type="number" step="0.001" id="M_cyclohexane"></div>
+        <div class="field"><label>正丁醇摩尔质量 /(g·mol⁻¹)</label><input type="number" step="0.001" id="M_butanol"></div>
+      </div>
+      <div class="field"><label>溶液第二项称量的是</label>
+        <select id="mass_mode">
+          <option value="total">溶液总质量（环己烷质量 = 总重 − 正丁醇，默认）</option>
+          <option value="cyclohexane">环己烷质量（直接称的那份）</option>
+        </select>
+      </div>
+      <div class="field"><label>实验报告版本</label>
+        <select id="report_version">
+          <option value="full">完整版（含 4 讨论与结论全部小节，默认）</option>
+          <option value="lite">简写版（不单列讨论，讨论部分按满分计）</option>
+        </select>
       </div>
       <div class="grid2">
         <div class="field"><label>μ 文献值 /D</label><input type="number" step="0.01" id="lit_mu"></div>
@@ -210,7 +227,8 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
       <div class="scroll"><table id="solTable"></table></div>
       <div class="btnrow">
         <button class="btn mini" id="btnAddSol">+ 添加一行</button>
-        <span class="hint" style="margin:0">m₁ 正丁醇质量、m₂ 溶液总质量、C′样 可填两次平行。</span>
+        <span class="hint" style="margin:0">第一列是<b>正丁醇质量</b>；第二列按「处理与文献值」里的选择，
+          是<b>溶液总质量</b>（默认）或<b>环己烷质量</b>。C′样 与 ρ 各填两次平行。</span>
       </div>
     </section>
   </aside>

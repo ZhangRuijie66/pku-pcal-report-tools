@@ -63,7 +63,7 @@ class BodyTooLarge(ValueError):
 
 
 PERSIST_KEYS = ['student_name', 'student_id', 'group', 'group_no',
-                'date', 'room_temp', 'pressure', 'data_dir']
+                'date', 'room_temp', 'pressure', 'data_dir', 'report_version']
 
 
 def _tool_default_data_dir():
@@ -87,6 +87,10 @@ def default_config():
         'pressure': None,
         # 数据文件所在目录（换机器后自动推导；见 _tool_default_data_dir）
         'data_dir': _tool_default_data_dir(),
+        # 报告版本：'full' 完整版（默认）/ 'lite' 简写版
+        # （绪论课第 39 页：偶极矩、磁化率两个实验一个交完整版一个交简写版；
+        #   简写版不单列讨论小节，讨论部分不要求写，该部分成绩按满分计）
+        'report_version': 'full',
     }
 
 
@@ -157,7 +161,7 @@ def _analysis(cfg, data=None, force=False):
     with LOCK:
         if not force and STATE['key'] == key and STATE['analysis'] is not None:
             return STATE['analysis']
-        an = run_analysis(data)
+        an = run_analysis(data, cfg)
         STATE.update(analysis=an, config=cfg, data=data, key=key)
         return an
 

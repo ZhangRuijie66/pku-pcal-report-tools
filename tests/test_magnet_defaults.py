@@ -18,13 +18,18 @@
   (f) 空数据的 /api/state 喂给前端冒烟脚本，boot 正常；
   (g) 「+ 添加一行」追加的**空行不被丢弃**：normalize /api/calc 回包行数保持，
       m/B 空位保留 None、字符串读数不被折成 float（不丢末尾 0）；
-  (h) 半填数据（有行缺标定链读数）过报告不崩，表 3/表 4 留 '—'。
+  (h) 半填数据（有行缺标定链读数）过报告不崩，表 3/表 4 留 '—'；
+  (i) 报告版本 report_version（绪论课第 39 页：磁化率一个交完整版一个交
+      简写版，简写版讨论按满分计）：默认 'full'、进白名单、随
+      run_analysis 带出；简写版第 4 节为「结果与结论」（不单列讨论），
+      完整版小节树不变，两版表/图号连续无断号。
 
 回归基准 `磁化率工具/run.py --test` 直接调 sample_data，不走服务器回退。
 """
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -376,6 +381,87 @@ class MagnetDefaultDataTests(unittest.TestCase):
                                  {'config': {}, 'data': None, 'fmt': 'xlsx'})
         self.assertEqual(code, 400)
         self.assertFalse(r['ok'])
+
+    # ------------------------------------------------- (i) 报告版本：完整 / 简写
+    def test_report_version_in_config_and_analysis(self):
+        """report_version 进白名单并随 run_analysis 带出（偶极矩同一口径）。
+
+        依据绪论课第 39 页：偶极矩、磁化率一个交完整版一个交简写版，
+        简写版讨论部分不要求写、该部分成绩按满分计。
+        """
+        cfg = self.server.default_config()
+        self.assertEqual(cfg['report_version'], 'full')
+        self.assertIn('report_version', self.server.PERSIST_KEYS)
+        data = self.mag.sample_data()
+        self.assertEqual(self.server.run_analysis(data)['report_version'],
+                         'full', '旧调用 run_analysis(data) 默认完整版')
+        self.assertEqual(
+            self.server.run_analysis(data, {'report_version': 'lite'})
+            ['report_version'], 'lite')
+        # 只认 'lite'：空/乱填一律回落完整版，导出路径不会因为脏配置崩
+        for bad in ({}, {'report_version': ''}, {'report_version': '简写版'},
+                    {'report_version': None}):
+            self.assertEqual(
+                self.server.run_analysis(data, bad)['report_version'], 'full',
+                '非法 report_version 应回落 full：%r' % bad)
+        # 白名单过滤（_merge_config）也得带上这个键
+        merged = self.server._merge_config(cfg, {'report_version': 'lite'})
+        self.assertEqual(merged['report_version'], 'lite')
+
+    def test_state_calc_echoes_report_version(self):
+        """/api/calc 回显 config.report_version（纯算不落盘，不碰 settings）。"""
+        code, s = self.post_json('/api/calc',
+                                 {'config': {'report_version': 'lite'},
+                                  'data': None})
+        self.assertEqual(code, 200)
+        self.assertEqual(s['config']['report_version'], 'lite')
+
+    def test_lite_report_section_tree(self):
+        """简写版 4 = 结果与结论（4.1 实验结果 / 4.2 实验结论），不单列讨论；
+
+        完整版章节树与改动前一致（4.1/4.2/4.3 连续）。两版表 1~4、图 1~4
+        编号都连续无断号；3.1 里指向讨论的「见 4.2 节」在简写版改指
+        「4.1 节末段」，不留悬空引用。
+        """
+        from unittest import mock
+        import docx
+        report = support.load_module(TOOL, 'report')
+        data = self.mag.sample_data()
+        with tempfile.TemporaryDirectory() as tmp:
+            for ver, expect, forbid in (
+                ('full', ('4 结果与讨论', '4.1 实验结果', '4.2 实验讨论',
+                          '4.3 实验结论'), ('4 结果与结论', '4.2 实验结论')),
+                ('lite', ('4 结果与结论', '4.1 实验结果', '4.2 实验结论'),
+                 ('4 结果与讨论', '4.2 实验讨论', '4.3 实验结论')),
+            ):
+                cfg = dict(self.server.default_config(), report_version=ver)
+                an = self.server.run_analysis(data, cfg)
+                out = str(Path(tmp) / ('mag-%s.docx' % ver))
+                with mock.patch.object(report, 'INTRO_IMG', ''):
+                    report.build_report(an, cfg, out,
+                                        str(Path(tmp) / ('fig-' + ver)),
+                                        self.server.TEMPLATE)
+                texts = [p.text.strip()
+                         for p in docx.Document(out).paragraphs]
+                for h in expect:
+                    self.assertIn(h, texts,
+                                  '%s 版缺小节 %r' % (ver, h))
+                for h in forbid:
+                    self.assertNotIn(h, texts,
+                                     '%s 版不应出现小节 %r' % (ver, h))
+                # 表/图号按出现顺序连续（表1~表4、图1~图4），无断号
+                caps = [t for t in texts
+                        if re.match(r'^[表图]\d', t)]
+                for kind in ('表', '图'):
+                    seq = [int(c[1]) for c in caps if c.startswith(kind)]
+                    self.assertEqual(seq, [1, 2, 3, 4],
+                                     '%s 版 %s 号断档：%r' % (ver, kind, seq))
+                # 讨论指向：完整版「见 4.2 节」、简写版「见 4.1 节末段」
+                joined = '\n'.join(texts)
+                if ver == 'lite':
+                    self.assertIn('见4.1节末段', joined.replace(' ', ''))
+                else:
+                    self.assertIn('见4.2节', joined.replace(' ', ''))
 
     # ------------------------------------------------------------ (f) 前端冒烟
     def test_frontend_boots_on_empty_state(self):

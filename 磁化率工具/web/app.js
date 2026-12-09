@@ -51,11 +51,19 @@ function num(id) {
 
 const CONFIG_TEXT = ['student_name', 'student_id', 'group', 'group_no', 'date'];
 const CONFIG_NUM = ['room_temp', 'pressure'];
+/* 下拉框类的字符串配置：report_version 决定出完整版还是简写版报告
+   （绪论课第 39 页）。字符串字段不能走 Number(el.value)，单独读写。 */
+const CHOICE_FIELDS = ['report_version'];
+const CHOICE_DEFAULT = { report_version: 'full' };
 
 function readConfig() {
   const cfg = {};
   CONFIG_TEXT.forEach(k => { cfg[k] = $(k).value.trim(); });
   CONFIG_NUM.forEach(k => { cfg[k] = num(k); });
+  CHOICE_FIELDS.forEach(k => {
+    const el = $(k);
+    if (el) cfg[k] = el.value || CHOICE_DEFAULT[k];
+  });
   // 数据目录：后端据此决定数据文件存哪儿 / 从哪儿载入
   const dir = $('dataDir');
   cfg.data_dir = dir ? dir.value.trim() : ((state.config && state.config.data_dir) || '');
@@ -66,6 +74,10 @@ function fillConfig(c) {
   CONFIG_TEXT.forEach(k => { $(k).value = c[k] === null || c[k] === undefined ? '' : c[k]; });
   CONFIG_NUM.forEach(k => {
     $(k).value = c[k] === null || c[k] === undefined ? '' : c[k];
+  });
+  CHOICE_FIELDS.forEach(k => {
+    const el = $(k);
+    if (el) el.value = c[k] || CHOICE_DEFAULT[k];
   });
   const dir = $('dataDir');
   if (dir) dir.value = c.data_dir || '';

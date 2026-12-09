@@ -85,14 +85,15 @@ class DataTableRoundTripTests(unittest.TestCase):
         return d
 
     def _sols(self, n):
-        """n 组溶液：不足复制示例、多了造新组（m₁/ρ/C′ 各不相同）。"""
+        """n 组溶液：不足复制示例、多了造新组（质量/ρ/C′ 各不相同）。"""
         base = copy.deepcopy(self.dipole.sample_data()['solutions'])
         if n <= len(base):
             return base[:n]
         out = base[:]
         for i in range(len(base), n):
             s = copy.deepcopy(base[i % len(base)])
-            s['m1'] = round(s['m1'] + 0.13 * (i + 1), 3)
+            s['m_butanol'] = round(s['m_butanol'] + 0.13 * (i + 1), 3)
+            s['m_solvent'] = round(s['m_solvent'] + 0.07 * (i + 1), 3)
             # ρ 现在是平行读数列表：新组按位加增量，保持列表形状
             s['rho'] = [round(v + 0.00002 * (i + 1), 6) for v in s['rho']]
             s['c_sample'] = [round(v + 0.05 * (i + 1), 2) for v in s['c_sample']]
@@ -155,16 +156,17 @@ class DataTableRoundTripTests(unittest.TestCase):
         self.assertEqual(len(d1['solutions']), len(d2['solutions']),
                          '%s 组数' % label)
         for a, b in zip(d1['solutions'], d2['solutions']):
-            self.assertEqual(a['m1'], b['m1'], '%s m₁' % label)
-            self.assertEqual(a['m2'], b['m2'], '%s m₂' % label)
+            self.assertEqual(a['m_butanol'], b['m_butanol'], '%s 正丁醇质量' % label)
+            self.assertEqual(a['m_solvent'], b['m_solvent'], '%s 第二项称量' % label)
             self.assertEqual(a['rho'], b['rho'], '%s ρ' % label)
             self.assertEqual(a['c_sample'], b['c_sample'], '%s C′样' % label)
 
     def _assert_cfg_identical(self, cfg, res, label=''):
         for key in ('report_title', 'student_name', 'student_id', 'group',
-                    'group_no', 'date', 'room_temp', 'pressure', 'M1', 'M2',
-                    'lit_mu', 'sigma_n', 'sigma_rho2', 'sigma_c_check',
-                    'sigma_T_check', 'P_atom_frac'):
+                    'group_no', 'date', 'room_temp', 'pressure',
+                    'M_cyclohexane', 'M_butanol', 'lit_mu', 'sigma_n',
+                    'sigma_rho2', 'sigma_c_check', 'sigma_T_check',
+                    'P_atom_frac', 'mass_mode', 'report_version'):
             self.assertIn(key, res['config'], '%s：config 缺 %s' % (label, key))
             self.assertEqual(res['config'][key], cfg[key],
                              '%s：%s 回读后变了（%r → %r）'
@@ -349,18 +351,149 @@ class DataTableRoundTripTests(unittest.TestCase):
         self.assertTrue(any('C′空' in w for w in res['warnings']), res['warnings'])
 
     def test_export_covers_all_backfillable_fields(self):
-        """导出表必须覆盖全部可回读字段——防「回读后沿用旧值」的结构性保证。"""
+        """导出表必须覆盖全部可回读字段——防「回读后沿用旧值」的结构性保证。
+
+        按**路径**去重比对，不是按 _INFO_MAP 的每个键：同一字段允许有多个
+        标签别名（旧导出表的旧标签必须一直认到，删不得），但每个可回读路径
+        至少要有一个**确实出现在导出表里**的主标签。
+        """
         an = self._an(self._data(), self._cfg())
         sheets = dict((name, (headers, rows))
                       for name, headers, rows in self.exportdata.tables(an))
         info_keys = set(self.importdata._head_key(r[0])
                         for r in sheets['说明'][1])
-        missing = [k for k in self.importdata._INFO_MAP if k not in info_keys]
-        self.assertEqual(missing, [], '说明表缺行：%s' % missing)
+        covered = {}
+        for key, spec in self.importdata._INFO_MAP.items():
+            if key in info_keys:
+                covered.setdefault(tuple(spec[1]), key)
+        missing = [self.importdata._INFO_LABELS[spec[1]]
+                   for spec in self.importdata._INFO_MAP.values()
+                   if tuple(spec[1]) not in covered]
+        self.assertEqual(missing, [], '说明表没有任何一个别名覆盖这些路径：%s'
+                         % missing)
         sol_head = set(self.importdata._head_key(h)
                        for h in sheets['溶液数据'][0])
-        for need in ('m1', 'm2', 'ρ'):
+        for need in ('正丁醇质量', '溶液总质量', 'ρ'):
             self.assertIn(need, sol_head)
+        # 别名与主标签解析到同一路径（旧表标签不许悄悄改指别的字段）
+        for alias, main in (('比重瓶m0', '比重瓶m0(空瓶)'),
+                            ('比重瓶m_w(水)', '比重瓶m_w(瓶+水)'),
+                            ('比重瓶m_b(正丁醇)', '比重瓶m_b(瓶+正丁醇)')):
+            self.assertEqual(self.importdata._INFO_MAP[alias][1],
+                             self.importdata._INFO_MAP[main][1])
+            self.assertIn(main, info_keys)
+            self.assertNotIn(alias, info_keys)   # 别名只用于读旧表，不导出
+
+    def test_mass_mode_headers_follow_config(self):
+        """溶液表第二列标题跟着 mass_mode 走：total→「溶液总质量 /g」，
+        cyclohexane→「环己烷质量 /g」；第一列一律「正丁醇质量 /g」。"""
+        for mode, second in (('total', '溶液总质量 /g'),
+                             ('cyclohexane', '环己烷质量 /g')):
+            headers = self.exportdata.solution_headers(
+                self._an(self._data(), self._cfg(mass_mode=mode)))
+            self.assertEqual(headers[1], '正丁醇质量 /g', mode)
+            self.assertEqual(headers[2], second, mode)
+
+    def _cyclohexane_data(self, base):
+        """把示例（总质量口径）改写成环己烷口径：第二项称量 = 总重 − 正丁醇。
+        差值凑到 3 位小数（导出 nd=4 无损），内核两种口径算出的 x 相同。"""
+        d = copy.deepcopy(base)
+        for s in d['solutions']:
+            s['m_solvent'] = round(s['m_solvent'] - s['m_butanol'], 4)
+        return d
+
+    def test_mass_mode_roundtrip_both(self):
+        """两种口径的表都能回读：config 恢复 mass_mode、溶液键是新键名，
+        回读后重算的 μ 与导出前**逐位一致**；两口径的 μ 相互吻合。"""
+        base, cfg_t = self._data(), self._cfg(mass_mode='total')
+        an1, an2, res = self._roundtrip(base, cfg_t, 'xlsx')
+        self.assertEqual(res['config']['mass_mode'], 'total')
+        self.assertEqual(res['info']['mass_mode'], 'total')
+        self.assertEqual(an2['mu'], an1['mu'])            # 逐位
+        for s in res['data']['solutions']:
+            self.assertIn('m_butanol', s)
+            self.assertIn('m_solvent', s)
+
+        cyc = self._cyclohexane_data(base)
+        cfg_c = self._cfg(mass_mode='cyclohexane')
+        for fmt in ('xlsx', 'csv'):
+            an3, an4, res2 = self._roundtrip(cyc, cfg_c, fmt)
+            label = 'cyclohexane %s' % fmt
+            self.assertEqual(res2['config']['mass_mode'], 'cyclohexane', label)
+            self._assert_inputs_identical(self.dipole.normalize_data(cyc),
+                                          res2['data'], label)
+            self.assertEqual(an4['mu'], an3['mu'], '%s μ 逐位' % label)
+            self.assertFalse(res2['warnings'], res2['warnings'])
+            # 口径一致性：两口径重算出的 μ 在浮点舍入内吻合
+            self.assertAlmostEqual(an4['mu'], an2['mu'], places=10,
+                                   msg='%s 两口径 μ 不一致' % label)
+
+    def test_old_m1m2_headers_still_read(self):
+        """旧导出表（m₁/m₂ 表头、说明表没有口径行）必须还能整表回读：
+        列映射到新键、按「溶液总质量」口径读回并告警说明。"""
+        import openpyxl
+        data, cfg = self._data(), self._cfg()
+        an1 = self._an(data, cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'old.xlsx'
+            self.exportdata.write(an1, str(src), 'xlsx')
+            wb = openpyxl.load_workbook(str(src))
+            ws = wb['溶液数据']
+            ws.cell(row=1, column=2).value = 'm₁ /g'
+            ws.cell(row=1, column=3).value = 'm₂ /g'
+            ws2 = wb['说明']
+            for row in range(2, ws2.max_row + 1):
+                if str(ws2.cell(row=row, column=1).value or ''
+                       ).startswith('第二项称量口径'):
+                    ws2.delete_rows(row)
+                    break
+            wb.save(str(src))
+            res = self.importdata.read('old.xlsx', src.read_bytes(),
+                                       self.dipole.normalize_data(data))
+        self.assertEqual(res['config']['mass_mode'], 'total')
+        self.assertTrue(any('旧版 m₁/m₂' in w for w in res['warnings']),
+                        res['warnings'])
+        self._assert_inputs_identical(self.dipole.normalize_data(data),
+                                      res['data'], '旧 m1/m2 表')
+        an2 = self.dipole.analyze(res['data'], cfg)
+        self.assertEqual(an2['mu'], an1['mu'])            # 逐位
+
+    def test_old_csv_m1m2_still_read(self):
+        """csv 长表同理：列名 m1/m2 的行映射到新键并按总质量口径读回。"""
+        import csv as _csv
+        rows = [['记录类型', '项目', '列', '值'],
+                ['说明', '实验温度 T /℃', '', '20.7'],
+                ['说明', "C′空 /pF", '', '4.050 / 4.050'],
+                ['说明', '环己烷 ρ /(g·cm⁻³)', '', '0.778450'],
+                ['说明', '环己烷 C′样 /pF', '', '6.510 / 6.510'],
+                ['说明', '正丁醇 ρ(DE45) /(g·cm⁻³)', '', '0.809550'],
+                ['说明', '正丁醇 n_D', '', '1.39880'],
+                ['溶液', 1, 'm1', 0.496], ['溶液', 1, 'm2', 11.488],
+                ['溶液', 1, 'C′样1 /pF', 6.700],
+                ['溶液', 1, 'ρ /(g·cm⁻³)', 0.778750]]
+        bio = io.StringIO()
+        _csv.writer(bio).writerows(rows)
+        raw = bio.getvalue().encode('utf-8-sig')
+        res = self.importdata.read('old.csv', raw, None)
+        s = res['data']['solutions'][0]
+        self.assertEqual(s['m_butanol'], 0.496)
+        self.assertEqual(s['m_solvent'], 11.488)
+        self.assertEqual(s['rho'], [0.778750])
+        self.assertEqual(res['config']['mass_mode'], 'total')
+        self.assertTrue(any('旧版 m₁/m₂' in w for w in res['warnings']),
+                        res['warnings'])
+
+    def test_report_version_roundtrip(self):
+        """report_version 进导出说明表（默认值也写），回读原样还原；
+        「简写版 lite」文本要能认。"""
+        for ver in ('full', 'lite'):
+            _an1, _an2, res = self._roundtrip(self._data(),
+                                              self._cfg(report_version=ver),
+                                              'xlsx')
+            self.assertEqual(res['config']['report_version'], ver,
+                             '回读后的 report_version')
+        res = self._roundtrip(self._data(), self._cfg(), 'csv')[2]
+        self.assertEqual(res['config']['report_version'], 'full')
 
     def test_data_vs_config_split(self):
         """T/C′空 等属于 data，M₁/σ 假设等属于 config —— 放错边会静默不生效。"""
@@ -368,9 +501,10 @@ class DataTableRoundTripTests(unittest.TestCase):
         for key in ('T', 'c_empty', 'solutions', 'butanol', 'pycno'):
             self.assertNotIn(key, res['config'],
                              '%s 不该出现在 config 里（server._coerce 会丢掉）' % key)
-        for key in ('M1', 'M2', 'lit_mu', 'sigma_n', 'sigma_rho2',
-                    'sigma_c_check', 'sigma_T_check', 'P_atom_frac',
-                    'room_temp', 'pressure'):
+        for key in ('M_cyclohexane', 'M_butanol', 'lit_mu', 'sigma_n',
+                    'sigma_rho2', 'sigma_c_check', 'sigma_T_check',
+                    'P_atom_frac', 'room_temp', 'pressure', 'mass_mode',
+                    'report_version'):
             self.assertIn(key, res['config'], '%s 应回填到 config' % key)
 
     def test_incomplete_solution_row_skipped_with_warning(self):

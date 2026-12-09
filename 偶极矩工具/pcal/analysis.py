@@ -55,8 +55,14 @@ def default_config():
         # ---- 数据目录（导入 xlsx/csv 时从这里找；换机器后自动推导，不写死盘符）
         'data_dir': DEFAULT_DATA_DIR,
         # ---- 处理
-        'M1': 84.159,                # 环己烷摩尔质量（手册值，视为常数）
-        'M2': 74.121,                # 正丁醇摩尔质量（手册值，视为常数）
+        'M_cyclohexane': 84.159,     # 环己烷摩尔质量（手册值，视为常数）
+        'M_butanol': 74.121,         # 正丁醇摩尔质量（手册值，视为常数）
+        # 溶液称量第二项是什么：'total' 溶液总质量（默认）/ 'cyclohexane' 环己烷质量
+        'mass_mode': 'total',
+        # 报告版本：'full' 完整版（默认）/ 'lite' 简写版
+        # （绪论课第 39 页：偶极矩、磁化率两个实验一个交完整版一个交简写版；
+        #   简写版不单列「讨论与结论」，讨论部分不要求写，该部分成绩按满分计）
+        'report_version': 'full',
         'lit_mu': dipole.LIT_MU,     # 正丁醇偶极矩文献值 / D
         'sigma_n': 0.0002,           # 折射率的不确定度（假设值）
         'sigma_rho2': 0.00002,       # 正丁醇密度的不确定度（假设值）
@@ -69,7 +75,7 @@ def default_config():
 
 PERSIST_KEYS = (
     'student_name', 'student_id', 'group', 'group_no', 'date',
-    'room_temp', 'pressure', 'data_dir', 'M1', 'M2', 'lit_mu',
+    'room_temp', 'pressure', 'data_dir', 'M_cyclohexane', 'M_butanol', 'mass_mode', 'report_version', 'lit_mu',
     'sigma_n', 'sigma_rho2', 'sigma_c_check', 'sigma_T_check', 'P_atom_frac',
 )
 
