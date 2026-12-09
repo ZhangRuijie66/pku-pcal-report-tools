@@ -118,6 +118,21 @@ def _tblpr_insert(tblpr, elem):
     return elem
 
 
+def _clean_cell_paragraph(cell):
+    """取单元格唯一的段落，并清掉里面的旧 run。
+
+    ⚠ 不要用 ``cell.text = ''`` 清空：python-docx 的 setter 会 ``add_run('')``，
+    于是每个单元格段落里都留下一个 ``<w:r/>`` 空 run（一张 9 列的表就是几十个）。
+    它不打印、不影响排版，但属于无意义噪音，排查「表格里有奇怪的线」时最先被怀疑。
+    """
+    for extra in cell.paragraphs[1:]:
+        extra._element.getparent().remove(extra._element)
+    p = cell.paragraphs[0]
+    for r in list(p._element.findall(qn('w:r'))):
+        p._element.remove(r)
+    return p
+
+
 def _para_fmt(p, indent_chars=2.0, space_before=0, space_after=0,
               line_spacing=1.0, align=None, left_chars=0.0,
               page_break_before=False):
@@ -983,17 +998,13 @@ class ReportBuilder:
             layout = parse_xml('<w:tblLayout %s w:type="fixed"/>' % W_NS)
             tblpr.append(layout)
         for j, h in enumerate(headers):
-            cell = t.cell(0, j)
-            cell.text = ''
-            p = cell.paragraphs[0]
+            p = _clean_cell_paragraph(t.cell(0, j))
             _para_fmt(p, indent_chars=0, align=WD_ALIGN_PARAGRAPH.CENTER, line_spacing=1.0)
             # 表头同样是普通文本（支持 m_{Ni-1} 这类真下标），不用公式对象
             self._write_header(p, h, font_size)
         for i, row in enumerate(rows):
             for j, v in enumerate(row):
-                cell = t.cell(i + 1, j)
-                cell.text = ''
-                p = cell.paragraphs[0]
+                p = _clean_cell_paragraph(t.cell(i + 1, j))
                 _para_fmt(p, indent_chars=0, align=WD_ALIGN_PARAGRAPH.CENTER, line_spacing=1.0)
                 self._write_cell(p, v, font_size)
         if widths_cm:
@@ -1124,48 +1135,41 @@ class ReportBuilder:
         # ⚠ 判据必须同时认「列表」和「元组片段」两种写法：
         #   [('t', 'α', {…}), ('t', '–', {})]      ← list of tuples
         #   (('t', 'α', {…}), ('t', '–', {}))      ← tuple of tuples
+        #   ['时间 ', ('t', 't', ITALIC)]          ← 纯字符串和片段混着写
         # 但 ('t', 'k_{1}', ITALIC) 这种**单个片段**不能当片段列表，
         # 否则会把 't' 当成文本、把整串印成 "ttt"（2026-11-10 踩过：
         # 表 3「线性化关系」列被印成了 'ttt' / 'tttttt'）。
+        #
+        # ⚠ 2026-12-09 修：原来只认「**第一个**元素是片段」的列表，
+        # `['电流 ', ('t', 'I', ITALIC)]` 这种以裸字符串开头的写法会掉到
+        # `str(value)` 通道，把 Python 列表的 repr 原样印进 docx
+        # （溶解热表 4 的「来源」列实测印成 "['电流 ', ('t', 'I', …)]"）。
+        # 现在统一交给 `_write_segments`——它和 rb.para 是同一套片段判据，
+        # 支持 't'/'m'/旧式 (文本, opts)/dict，不会再出现 repr 漏字。
         def _is_seg(x):
             return (isinstance(x, (list, tuple)) and len(x) >= 2
                     and isinstance(x[0], str) and x[0] in ('t', 'm', 'seg'))
 
-        # 单个片段 ('t', 'k_{1}', ITALIC) 不是片段列表：必须走纯文本通道，
-        # 否则 _is_seg 命中的是它内部的两个元素，会把 't' 当文本印出来。
-        # 判据：value 本身**就是**一个片段 → 不是列表容器。
-        single_seg = _is_seg(value)
-        if (not single_seg and isinstance(value, (list, tuple)) and value
-                and isinstance(value[0], (list, tuple)) and _is_seg(value[0])):
-            for seg in value:
-                if _is_seg(seg):
-                    # 片段格式与 rb.para 完全一致：('t', 文本, opts)
-                    seg_text = seg[1] if len(seg) > 1 else ''
-                    seg_opts = (seg[2] if len(seg) > 2
-                                and isinstance(seg[2], dict) else {})
-                else:
-                    seg_text, seg_opts = seg, {}
-                opts = {'size': font_size}
-                opts.update(seg_opts or {})
-                # ⚠ 片段给 {} 的意思就是「正体」，不能因为没写 italic 就
-                # 跟上一段一起斜。这里显式落到 True/False，不留「未指定」态。
-                opts['italic'] = bool((seg_opts or {}).get('italic', False))
-                add_rich_text(p, seg_text, opts)
+        def _is_pair(x):
+            return (isinstance(x, (list, tuple)) and len(x) == 2
+                    and isinstance(x[0], str) and isinstance(x[1], dict))
+
+        if isinstance(value, str) or value is None:
+            _add_text(p, '' if value is None else value, {'size': font_size})
             return
-        # 单个片段 ('t', 'k_{1}', ITALIC)：直接把它的文本渲出来。
-        # 不能让 str(value) 走纯文本通道——那样会把元组印成字面
-        # "('t', 'k1', {'italic': True})"（2026-11-10 测试抓到）。
-        if single_seg:
-            seg_text = value[1] if len(value) > 1 else ''
-            seg_opts = (value[2] if len(value) > 2
-                        and isinstance(value[2], dict) else {})
-            opts = {'size': font_size}
-            opts.update(seg_opts or {})
-            opts['italic'] = bool((seg_opts or {}).get('italic', False))
-            add_rich_text(p, seg_text, opts)
-            return
+        if isinstance(value, (list, tuple)):
+            if len(value) == 2 and value[0] == 'm' and isinstance(value[1], str):
+                self._add_math(p, value[1])
+                return
+            if _is_seg(value) or _is_pair(value):
+                self._write_segments(p, [tuple(value)], {'size': font_size})
+                return
+            if value and all(isinstance(s, str) or _is_seg(s) or _is_pair(s)
+                             for s in value):
+                self._write_segments(p, list(value), {'size': font_size})
+                return
         # 纯文本单元格：支持 m_{Ni-1}/g 这种真下标写法，不再使用公式对象
-        add_rich_text(p, '' if value is None else str(value), {'size': font_size})
+        _add_text(p, str(value), {'size': font_size})
 
     # ------------------------------------------------------------ 保存
     def save(self, path):

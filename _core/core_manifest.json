@@ -3,7 +3,7 @@
   "files": {
     "version.py": "483ab10bed6b38a5bd48d30fc7a7ad43aca9094ccca69d5061b656b5f892d2d3",
     "omml.py": "25076e82ebcbd459d575eb1bbd1c5a1d9965b836225979872bd4b4b49e81c892",
-    "docxkit.py": "7e608b97b5e1a434c90ee67bc80477ab672d9223e066a78c0a7f4f790fcda94e",
+    "docxkit.py": "d5b7a41424371b472c4fb24de842854d4a8f9842dced51d657edf97cbedaae29",
     "sigfig.py": "90582e2858ff7066bf92bd6d211f7a91673baf86e05b8a1619a29f62401a9bc8",
     "workspace.py": "0fe745f926b2d6b2f36d53b2ecd8bd5d1b09e07e15836bcd07ed91c002a66c07",
     "profile.py": "8d5a11adad011f1592583d48f80246665c4db9a6ddec5e19447a6ba158b23f6c",

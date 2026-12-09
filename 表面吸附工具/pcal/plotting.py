@@ -126,18 +126,9 @@ def make_fit_figure(method):
     ax.set_xlabel(_xlabel(axis))
     ax.set_ylabel(r'$\gamma$ / (mN$\cdot$m$^{-1}$)')
     ax.legend(fontsize=13 * FIT_SCALE, loc='upper right')
-    fn = r'\lg' if axis == 'lg' else r'\ln'
-    ax.text(0.04, 0.21,
-            r'$\gamma=(%.4f\pm%.4f)%s\,c+(%.4f\pm%.4f)$'
-            % (fit['slope'] * 1e3, fit['sigma_slope'] * 1e3, fn,
-               fit['intercept'] * 1e3, fit['sigma_intercept'] * 1e3),
-            transform=ax.transAxes, fontsize=13 * FIT_SCALE, va='bottom')
-    ax.text(0.04, 0.115, r'$R^{2}=%.4f$' % fit['r2'],
-            transform=ax.transAxes, fontsize=13 * FIT_SCALE, va='bottom')
-    ax.text(0.04, 0.03,
-            r'$\Gamma_{\infty}=%.3f\times10^{-6}\ \mathrm{mol\cdot m^{-2}}$'
-            % (method['gamma_inf'] * 1e6),
-            transform=ax.transAxes, fontsize=13 * FIT_SCALE, va='bottom')
+    # 图里不写拟合方程、R² 与 Γ∞：这三行字很长，斜线从左上降到右下，
+    # 注记既会压住数据点又会超出坐标区右边界（2026-12-09 用户就偶极矩图
+    # 提过「字挡住图了」，同一毛病）。方程、R²、Γ∞ 在报告正文的公式与表里都有。
     _style_axes(ax, FIT_SCALE)
     fig.tight_layout()
     return fig

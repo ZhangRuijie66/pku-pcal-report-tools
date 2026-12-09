@@ -938,7 +938,8 @@ def _sec_weak(rb, an, fig_kfit):
     ka = conduct.KA_HAC
     er_mean = (kmean['mean'] - ka) / ka * 100.0
     er_fit = (kfit['K'] - ka) / ka * 100.0
-    rb.para(['查阅手册^{[2]}，HAc 的理论 ', ('t', 'p', {}), ('t', 'K_{a}', ITALIC), ' = 4.756，'
+    rb.para(['查阅手册^{[2]}，HAc 的理论 ', ('t', 'p', ITALIC),
+             ('t', 'K_{a}', ITALIC), ' = 4.756，'
              '对应 ', ('t', 'K_{a}', ITALIC), ' = ',
              ('t', sci(ka, 4, -5), {}),
              '。两种方法的相对误差分别为 ', pct(er_mean), ' 和 ', pct(er_fit),
@@ -1153,7 +1154,9 @@ def _sec_error_budget(rb, an):
              widths_cm=[3.6, 1.8, 4.0, 3.4])
     rb.para(['表中“共同”指该项对各瓶同向作用（如拟合误差、母液浓度），'
              '它不会因多测几瓶而减小；“独立”指逐瓶独立的随机项（如读数末位、'
-             '逐瓶移液），单瓶扰动的平方和合成后按 1/√n 下降。最后一列是方差占比'
+             '逐瓶移液），单瓶扰动的平方和合成后按 1/√',
+             ('t', 'n', ITALIC),
+             ' 下降。最后一列是方差占比'
              '（平方后归一），所以几项相加可以超过 100%，这是独立误差按'
              '平方和合成的直接结果，不是算错。'])
     rb.para(['独立项只对 HAc 的五个瓶计：拟合项是三条强电解质 5 点残差的 '
@@ -1244,7 +1247,8 @@ def _sec_error_budget(rb, an):
                  ' %s' % _read_span(an),
                  ' 不等——低浓度瓶的 ', ('t', 'κ', ITALIC),
                  ' 绝对值小，同样的仪器分辨力带来更大的相对误差。再经 ',
-                 ('t', '2+r', {}), ' 放大后进入 ', ('t', 'K', ITALIC),
+                 ('t', '2+', {}), ('t', 'r', ITALIC),
+                 ' 放大后进入 ', ('t', 'K', ITALIC),
                  '；五瓶独立，按平方和合成。'])
 
     def _p_pip():
@@ -1270,8 +1274,9 @@ def _sec_error_budget(rb, an):
                      '、'.join('%s %.2f' % (conduct.SPECIES_LABEL.get(k2, k2),
                                             conduct.species_temp_coeff(k2))
                               for k2 in conduct.SPECIES_ORDER
-                              if np.isfinite(conduct.species_temp_coeff(k2))),
-                     ' %%/℃）。|25−T| = %.1f K 时，这会让单个 ' % abs(eb['dT']),
+                              if np.isfinite(conduct.species_temp_coeff(k2)))
+                     + ' %/℃）。|25−', ('t', 'T', ITALIC),
+                     '| = %.1f K 时，这会让单个 ' % abs(eb['dT']),
                      ('t', 'Λ_{m}^{∞}', ITALIC), ' 偏约 ',
                      ('t', '%.2f%%' % eb['lam_comp_pct'], {}),
                      '——若只看表6，这是 0.7% 量级的项。'])
@@ -1280,7 +1285,8 @@ def _sec_error_budget(rb, an):
                      ('t', 'Λ_{m}^{∞}', ITALIC),
                      '(HAc) 是由同一批离子加和出来的，与 HAc 溶液自身的电导率'
                      '同源，补偿系数整体偏一点时 ',
-                     ('t', 'κ(HAc)', {}), ' 与 ', ('t', 'Λ_{m}^{∞}', ITALIC),
+                     ('t', 'κ', ITALIC), '(HAc) 与 ',
+                     ('t', 'Λ_{m}^{∞}', ITALIC),
                      ' 按同一比例变化，比值不变。实测代入后 ',
                      ('t', 'ΔK^{⊖}/K^{⊖}', ITALIC), ' 只剩 ',
                      ('t', '%.3f%%' % comp['pct'], {}),
@@ -1350,7 +1356,7 @@ def _sec_error_budget(rb, an):
     ratio = abs(dev) / eb['total_pct'] if eb['total_pct'] else float('nan')
     rb.para(['再与手册值比较：', ('t', 'K_{a}', ITALIC), ' = ',
              ('t', sci(ka, 4, -5), {}),
-             '（', ('t', 'p', {}), ('t', 'K_{a}', ITALIC), ' = 4.756），'
+             '（', ('t', 'p', ITALIC), ('t', 'K_{a}', ITALIC), ' = 4.756），'
              '本实验值偏 ', ('t', 'E_{r}', ITALIC), ' = ',
              ('t', '%s' % pct(dev), {}), '，是合成不确定度的 ',
              ('t', '%.1f' % ratio, {}), ' 倍。'])
@@ -1893,10 +1899,12 @@ def _sec_method_compare(rb, an, num=2):
         rb.para(['再看精密度，这里的结果与"求平均法更粗糙"的直觉相反：',
                  '求平均法的 ', ('t', 'σ', ITALIC),
                  ' 反而更小。原因是它对 %d 个独立瓶取了平均，'
-                 '逐瓶的随机误差按 1/√n 被压小；而拟合直线法虽然利用了全部'
+                 '逐瓶的随机误差按 1/√' % len(an.kmean['bottles']),
+                 ('t', 'n', ITALIC),
+                 ' 被压小；而拟合直线法虽然利用了全部'
                  '数据点，其斜率的方差仍受残差大小支配，本实验的拟合残差'
                  '（相对 %.2f%%）比瓶间离散（相对 %.2f%%）更大。'
-                 % (len(an.kmean['bottles']), _sig_fit,
+                 % (_sig_fit,
                     an.kmean['spread'] / an.kmean['mean'] * 100)])
     else:
         rb.para(['再看精密度：拟合直线法的', ('t', 'σ', ITALIC),

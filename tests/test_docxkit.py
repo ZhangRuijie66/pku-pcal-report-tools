@@ -141,6 +141,55 @@ class DocxKitUnitTests(unittest.TestCase):
         self.assertEqual(t.cell(1, 0).text, '1')
         self.assertEqual(t.cell(2, 2).text, '150')
 
+    def test_table_cells_have_no_empty_runs(self):
+        # 早先用 cell.text = '' 清空单元格，python-docx 会 add_run('')，
+        # 于是每个格子里都留一个 <w:r/> 空 run（用户 2026-12-09 排查
+        # 「表格左侧奇怪的线」时第一个被怀疑的对象）。
+        from docx.oxml.ns import qn
+        rb = self.builder()
+        t = rb.table(['编号', 'n_{0}', 'W / J'],
+                     [['1', '0.5', '100'], ['2', '0.6', '—']],
+                     widths_cm=[2, 3, 3])
+        for cell in t._tbl.iter(qn('w:tc')):
+            for r in cell.iter(qn('w:r')):
+                self.assertIsNotNone(
+                    r.find(qn('w:t')),
+                    '单元格里有空 run：%s' % r.xml)
+
+    def test_table_cell_mixed_segment_list(self):
+        # 数据格允许「裸字符串 + 片段」混着写（溶解热表 4 的来源列就这么用）。
+        # 旧判据只看第一个元素是不是片段，字符串开头会掉进 str(value) 通道，
+        # 把 Python 列表的 repr 原样印进 docx（2026-12-09 修）。
+        from docx.oxml.ns import qn
+        rb = self.builder()
+        t = rb.table(['来源', 'σ'],
+                     [[['电流 ', ('t', 'I', {'italic': True})], '0.01'],
+                      [['时间 ', ('t', 't', {'italic': True})], '0.7']],
+                     widths_cm=[6, 3])
+        self.assertEqual(t.cell(1, 0).text, '电流 I')
+        self.assertEqual(t.cell(2, 0).text, '时间 t')
+        # 片段给 {} 就是正体，不能跟着前一个斜体片段一起斜
+        flags = []
+        for r in t.cell(1, 0)._tc.iter(qn('w:r')):
+            txt = ''.join(x.text or '' for x in r.iter(qn('w:t')))
+            if not txt:
+                continue
+            rpr = r.find(qn('w:rPr'))
+            ie = rpr.find(qn('w:i')) if rpr is not None else None
+            # style_run 对正体写的是 <w:i w:val="0"/>，元素存在不等于斜体
+            it = ie is not None and ie.get(qn('w:val')) not in ('0', 'false')
+            flags.append((txt, it))
+        self.assertEqual(flags, [('电流 ', False), ('I', True)])
+        for cell in t._tbl.iter(qn('w:tc')):
+            txt = ''.join(x.text or '' for x in cell.iter(qn('w:t')))
+            self.assertNotIn('[', txt, '单元格里漏出了列表 repr：%s' % txt)
+            self.assertNotIn('italic', txt, txt)
+        # 单个片段仍按片段渲染，不能被当成列表
+        rb2 = self.builder()
+        t2 = rb2.table(['量'], [[('t', 'k_{1}', {'italic': True})]],
+                       widths_cm=[3])
+        self.assertEqual(t2.cell(1, 0).text, 'k1')
+
     def test_table_rejects_short_row(self):
         # 电导率报告里真实发生过“7 列表头、6 个数据格”导致整体左移；
         # table() 现在直接报错，而不是留下一个空末列。

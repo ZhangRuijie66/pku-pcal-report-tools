@@ -567,8 +567,9 @@ def _sec_bubble(rb, m, axis, png_curve, png_fit):
         '其中纯水在 %.2f ℃ 的表面张力 ' % m['temperature'],
         ('t', 'γ_{w}', ITALIC), ' = %.2f mN·m^{-1}。'
         % m['gamma_water'],
-        '该值取自 CRC 手册表 6-5^{[5]}（IAPWS 认可值），与纯水高度差 '
-        'Δh_{w} 在同一温度下测定。各溶液的表面张力计算结果列于表4。',
+        '该值取自 CRC 手册表 6-5^{[5]}（IAPWS 认可值），与纯水高度差 ',
+        ('t', 'Δh_{w}', ITALIC),
+        ' 在同一温度下测定。各溶液的表面张力计算结果列于表4。',
     ])
     _gamma_table(rb, m, axis)
 
@@ -619,12 +620,13 @@ def _sec_plate(rb, m, axis, png_curve, png_fit):
     measure_txt = ('每个样品只测量一次' if p_n == 1
                    else '每个样品平行测量%s次' % cn_num(p_n))
     has_water = m['water']['n'] > 0 and np.isfinite(m['water']['mean'])
-    table_txt = ('纯水与各浓度溶液的结果列于表6（纯水一行 c = 0）'
-                 if has_water else '结果列于表6')
+    table_txt = (['纯水与各浓度溶液的结果列于表6（纯水一行 ',
+                  ('t', 'c', ITALIC), ' = 0）']
+                 if has_water else ['结果列于表6'])
     rb.para([
-        '吊片法在 %.1f ℃ 下测量。%s，%s。'
-        '表面张力仪的读数为 mN·m^{-1}（1 mN·m^{-1} = 10^{-3} J·m^{-2}）。'
-        % (m['temperature'], measure_txt, table_txt),
+        '吊片法在 %.1f ℃ 下测量。%s，' % (m['temperature'], measure_txt),
+    ] + table_txt + [
+        '。表面张力仪的读数为 mN·m^{-1}（1 mN·m^{-1} = 10^{-3} J·m^{-2}）。',
         excl_txt,
     ])
     _plate_raw_table(rb, m)

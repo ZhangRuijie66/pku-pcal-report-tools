@@ -438,7 +438,7 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no,
                    else ('，表中列出全部读数与平均值' if rep > 1 else ''), n_bottles),
              ('t', 'i', ITALIC), ' = 0~%d。' % (n_bottles + 1)])
     tbl_no += 1
-    headers = [_cell('i'), _cell('样品'),
+    headers = [_cell(('i', ITALIC)), _cell('样品'),
                _cell(('m_{1}', ITALIC), ' / g'),
                _cell(('m_{2}', ITALIC), ' / g')]
     for j in range(1, cols + 1):
@@ -480,18 +480,20 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no,
     if _is_pchip(fit):
         xs_b = [p['x'] for p in curve['points']
                 if p['kind'] == 'bottle' and p['x'] is not None]
-        why = ('三次多项式在纯乙醇端会出现小幅非单调（曲线在 w>0.8 处回升），'
-               '直接用它反解会得到两个可能的根。'
-               if not fit.get('monotonic', True) else
-               '三次多项式的拟合优度不足（R² = %s），对富乙醇端的弯曲描述不够。'
-               % k(fit['r2'], 4))
-        rb.para('折射率与组成之间没有简单的理论关系。以乙醇质量分数为'
-                '横坐标；本组滴瓶的质量分数覆盖 %s~%s。%s'
-                '因此工作曲线采用经过全部标准点的保形三次插值（PCHIP）：'
-                '它保持 n 随质量分数单调下降，纯组分锚点严格回到 0 和 1；'
-                '三次多项式只用于离群点判断。'
-                % (k(min(xs_b), 3) if xs_b else '—',
-                   k(max(xs_b), 3) if xs_b else '—', why), keep_next=True)
+        if fit.get('monotonic', True):
+            why = [('三次多项式的拟合优度不足（', {}), ('R^{2}', ITALIC),
+                   (' = %s），对富乙醇端的弯曲描述不够。' % k(fit['r2'], 4), {})]
+        else:
+            why = ['三次多项式在纯乙醇端会出现小幅非单调（曲线在乙醇质量分数'
+                   '大于 0.8 处回升），直接用它反解会得到两个可能的根。']
+        rb.para(['折射率与组成之间没有简单的理论关系。以乙醇质量分数为'
+                 '横坐标；本组滴瓶的质量分数覆盖 %s~%s。'
+                 % (k(min(xs_b), 3) if xs_b else '—',
+                    k(max(xs_b), 3) if xs_b else '—')]
+                + why +
+                ['因此工作曲线采用经过全部标准点的保形三次插值（PCHIP）：'
+                 '它保持折射率随质量分数单调下降，纯组分锚点严格回到 0 和 1；'
+                 '三次多项式只用于离群点判断。'], keep_next=True)
     elif _fit_deg(fit) >= 3:
         xs_b = [p['x'] for p in curve['points']
                 if p['kind'] == 'bottle' and p['x'] is not None]
@@ -664,7 +666,7 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no, cfg=None):
         headers.append(_n_head('n_{g}', j, cols))
     for j in range(1, cols + 1):
         headers.append(_n_head('n_{l}', j, cols))
-    headers += [_cell('T / ℃'), _cell('p / kPa')]
+    headers += [_cell(('T', ITALIC), ' / ℃'), _cell(('p', ITALIC), ' / kPa')]
     # 列宽总和 = 16.0 cm（正文宽）：读数列越多，体积列让得越多。
     # 表头 'V_{环己烷}/mL' 需要 2.4 cm、'T / ℃'/'p / kPa' 需要 1.75 cm。
     n_cols = 2 * cols

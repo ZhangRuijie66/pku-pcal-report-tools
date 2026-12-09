@@ -41,6 +41,12 @@ INTRO_IMG = os.path.join(ASSETS, '引言图.jpg')
 SEG_LNPP = [('t', 'ln(', {}), ('t', 'p', ITALIC), ('t', '/', {}),
             ('t', 'p', ITALIC), ('t', '^{⊖})', {})]
 HDR_LNPP = [(t, o) for _, t, o in SEG_LNPP]
+# 表头片段用 (文本, 选项) 形式（docxkit._write_header 只认这一种）。
+# '1/T / K^{-1}' 不能整串裸给：_write_header 在**第一个** '/' 处切分
+# 量符号与单位，于是 '1/' 被当成量符号、'T / K^{-1}' 整块正体，T 就漏了斜体。
+HDR_INV_T = [('1/', {}), ('T', ITALIC), (' / K^{-1}', {})]
+#: 「偏离平衡线 / ln p」：ln 是函数名（正体），p 是蒸气压（斜体）。
+HDR_LNP = [('偏离平衡线 / ln ', {}), ('p', ITALIC)]
 
 
 # ---------------------------------------------------------------- 数字格式
@@ -232,6 +238,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     rb.para('实验室事先已装好仪器。打开冷凝水，关闭大气阀，打开真空阀降压至'
             '约 50 kPa，检验系统气密性（若压力值在 3 min 内无显著变化，'
             '则气密性良好）。使体系与大气相通，水浴加热至 83 ℃ 左右，停止加热。'
+            # b/c 是平衡管两支玻璃管的**部件标号**（b 管、c 管），不是物理量符号，
+            # 按规范保持正体（见 tests/check_typesetting.py 的同一条注释）。
             '温度下降过程中 b 管液面开始下降，c 管液面开始上升。当两管液面相平时，'
             '迅速记录相应的温度和压力。再次加热，重复上述步骤，平行测定 3 次。'
             '测完常压沸点后迅速关闭大气阀。微微开启真空阀，使压力降低约 5 kPa，'
@@ -310,7 +318,7 @@ def _final_table(rb, m, no):
         rows.append([str(i + 1), '%.4f' % r['lnp'],
                      '%.4f×10^{-3}' % (r['x'] * 1.0e3)])
     rb.caption('表%d  %s的最终数据' % (no, m['name']))
-    rb.table(['编号', HDR_LNPP, '1/T / K^{-1}'], rows,
+    rb.table(['编号', HDR_LNPP, HDR_INV_T], rows,
              widths_cm=[2.2, 4.4, 4.4], keep_together=False)
 
 
@@ -327,16 +335,18 @@ def _rejected_note(rb, m, tbl_no):
     dropped = m.get('rejected') or []
     if not dropped or not tbl_no:
         return
-    rb.para('原始记录中另有 %d 个读数没有进入上述数据表：这些点与其余数据不在'
-            '同一条 ln(p/p⊖)–1/T 直线上，是抽真空检漏、液体尚未沸腾或结束通大气'
+    rb.para(['原始记录中另有 %d 个读数没有进入上述数据表：这些点与其余数据不在'
+             '同一条 ' % len(dropped)] + SEG_LNPP + [
+            '–', ('t', '1/T', ITALIC),
+            ' 直线上，是抽真空检漏、液体尚未沸腾或结束通大气'
             '前后记录的，不构成气液平衡数据，故未参与拟合。逐行说明见表%d。'
-            % (len(dropped), tbl_no))
+            % tbl_no])
     rows = []
     for i, r in enumerate(dropped):
         resid = '—' if r.get('resid') is None else '%.2f' % r['resid']
         rows.append([str(i + 1), k(r['p'], 2), k(r['t'], 2), resid])
     rb.caption('表%d  %s未参与拟合的读数' % (tbl_no, m['name']))
-    rb.table(['编号', 'p / kPa', 't / ℃', '偏离平衡线 / ln p'],
+    rb.table(['编号', 'p / kPa', 't / ℃', HDR_LNP],
              rows, widths_cm=[2.0, 3.2, 3.2, 4.6], keep_together=True)
 
 
@@ -597,9 +607,11 @@ def _sec_error(rb, m, p1, idx):
     rb.equation(r'E_{r}(\Delta_{vap}H_{m})=\frac{%s-%s}{%s}\times100\%%=%s\%%'
                 % (dh_p, lit_dh, lit_dh, signed_pct(m['rel_dh_p'])[:-1]))
     if m['rel_dh_p'] > 0 and m['key'] == 'water' and m.get('shift'):
-        rb.para('该误差主要来自温度的正偏差：每个数据点温度偏高使 1/T 非线性地'
-                '偏低，拟合直线斜率的绝对值偏大，蒸发焓偏高（见 3.%d.4.4 的'
-                '复算）。' % idx)
+        # 1/T 里的 T 是热力学温度（变量）→ 斜体，与 3.x.3 节同一写法。
+        rb.para(['该误差主要来自温度的正偏差：每个数据点温度偏高使 ',
+                 ('t', '1/T', ITALIC),
+                 ' 非线性地偏低，拟合直线斜率的绝对值偏大，蒸发焓偏高'
+                 '（见 3.%d.4.4 的复算）。' % idx])
     else:
         rb.para('该误差主要来自拟合过程，实验操作对误差的影响较小。')
 
