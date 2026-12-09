@@ -367,9 +367,10 @@ def _parse_block(sheet, header_idx, roles, data, warnings):
         return curve, boiling, pure
 
     if has_mass and not boilish:
-        n_cols = len(_values(data[0], 'n')) if data else 0
+        n_counts = [len(_values(cells, 'n')) for cells in data]
+        n_cols = max(n_counts) if n_counts else 0
         if n_cols > 1:
-            warnings.append('%s的工作曲线折射率有 %d 列平行读数，按平均导入'
+            warnings.append('%s的工作曲线折射率有 %d 列平行读数，已按列数导入'
                             % (where, n_cols))
         if not any(_values(c, 'n') for c in data):
             warnings.append('%s的工作曲线没有折射率列，导入后请补填 n' % where)
@@ -387,7 +388,8 @@ def _parse_block(sheet, header_idx, roles, data, warnings):
             m1, m2 = _first(cells, 'm_ethanol'), _first(cells, 'm_cyclohexane')
             if m1 is None or m2 is None:
                 continue
-            curve.append({'m1': m1, 'm2': m2, 'n': _mean(_values(cells, 'n'))})
+            # 平行读数原样保留（不预先平均），前端按列数展开成多次读数
+            curve.append({'m1': m1, 'm2': m2, 'n': _values(cells, 'n')})
         return curve, boiling, pure
 
     if has_vol or (boilish and (has_vol or present & {'n_g', 'n_l'})):

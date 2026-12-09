@@ -145,44 +145,80 @@ function fillData(d) {
 
 function readTrio(kind) {
   const elId = kind === 'zero' ? 'zeroTable' : 'waterTable';
-  const left = [], right = [];
+  const n = repeatN('bubble');
+  // 逐格原样收集（含空位 null）：位置即第几次平行读数，压掉会错位；
+  // 空占位也保留，服务端与内核都认得「没填」和「没这一行」的区别。
+  const left = range(n).fill(null);
+  const right = range(n).fill(null);
   document.querySelectorAll('#' + elId + ' input[data-side]').forEach((inp) => {
     if (inp.disabled) return;                 // 自动换算的一侧不当作实测值
     const v = inp.value === '' ? null : Number(inp.value);
     const arr = inp.dataset.side === 'left' ? left : right;
     const i = Number(inp.dataset.i);
-    arr[i] = v;
+    if (i >= 0 && i < n) arr[i] = (v == null || isNaN(v)) ? null : v;
   });
-  return { left: left.filter((v) => v != null), right: right.filter((v) => v != null) };
+  return { left, right };
+}
+
+/* 一行的各读数格 → 数组（空位/非法值 = null；禁用格 = 非实测） */
+function readCells(tr, field, count, skipDisabled) {
+  const out = [];
+  for (let j = 0; j < count; j += 1) {
+    const inp = tr.querySelector('input[data-f="' + field + '"][data-i="' + j + '"]');
+    if (!inp || (skipDisabled && inp.disabled) || inp.value === '') {
+      out.push(null);
+      continue;
+    }
+    const v = Number(inp.value);
+    out.push(isNaN(v) ? null : v);
+  }
+  return out;
 }
 
 function readRows(kind) {
   const tbl = kind === 'bubble' ? $('bubbleTable') : $('plateTable');
+  const n = repeatN(kind);
   const rows = [];
+  // **空行也保留**（旧代码 c 为空就整行丢弃）：默认铺的空行、连续点的
+  // 「+ 添加一行」都靠这条不被 readData 吃掉；内核与报告自己会跳过空行。
   tbl.querySelectorAll('tbody tr[data-row]').forEach((tr) => {
     const cInp = tr.querySelector('input[data-f="c"]');
     const c = cInp && cInp.value !== '' ? Number(cInp.value) : null;
-    if (c == null) return;
+    const fit = tr.querySelector('input[data-f="fit"]');
     if (kind === 'bubble') {
-      const left = [], right = [];
-      tr.querySelectorAll('input[data-f="left"]').forEach((inp) => {
-        if (!inp.disabled && inp.value !== '') left.push(Number(inp.value));
-      });
-      tr.querySelectorAll('input[data-f="right"]').forEach((inp) => {
-        if (!inp.disabled && inp.value !== '') right.push(Number(inp.value));
-      });
-      const fit = tr.querySelector('input[data-f="fit"]');
-      rows.push({ c, left, right, fit: !!(fit && fit.checked) });
+      rows.push({ c: isNaN(c) ? null : c,
+        left: readCells(tr, 'left', n, true),
+        right: readCells(tr, 'right', n, true),
+        fit: !!(fit && fit.checked) });
     } else {
-      const gamma = [];
-      tr.querySelectorAll('input[data-f="gamma"]').forEach((inp) => {
-        if (inp.value !== '') gamma.push(Number(inp.value));
-      });
-      const fit = tr.querySelector('input[data-f="fit"]');
-      rows.push({ c, gamma, fit: !!(fit && fit.checked) });
+      rows.push({ c: isNaN(c) ? null : c,
+        gamma: readCells(tr, 'gamma', n, false),
+        fit: !!(fit && fit.checked) });
     }
   });
   return rows;
+}
+
+/* 与当前列数一致的全空行：addRow / 清空 都用它，保证行列规模不乱 */
+function blankRow(kind) {
+  const n = repeatN(kind);
+  if (kind === 'bubble') {
+    return { c: null, left: range(n).fill(null), right: range(n).fill(null),
+      fit: false };
+  }
+  return { c: null, gamma: range(n).fill(null), fit: false };
+}
+
+/* 这一行是否填过东西（浓度或任一读数）——与内核 _row_is_blank 同口径 */
+function rowFilled(r, sides) {
+  if (!r) return false;
+  if (r.c !== null && r.c !== undefined && r.c !== '') return true;
+  return sides.some((k) => (r[k] || []).some(
+    (v) => v !== null && v !== undefined && v !== ''));
+}
+function dataHasReadings(d) {
+  return (d.bubble || []).some((r) => rowFilled(r, ['left', 'right']))
+    || (d.plate || []).some((r) => rowFilled(r, ['gamma']));
 }
 
 function readData() {
@@ -195,11 +231,9 @@ function readData() {
   d.water_bubble = readTrio('water');
   d.bubble = readRows('bubble');
   d.plate = readRows('plate');
-  const wp = [];
-  document.querySelectorAll('#plateTable input[data-f="wgamma"]').forEach((inp) => {
-    if (inp.value !== '') wp.push(Number(inp.value));
-  });
-  d.water_plate = wp;
+  // 纯水（吊片法）首行：逐格保留空位，与行内 γ 格子同口径
+  d.water_plate = readCells($('plateTable').querySelector('tr[data-water]')
+    || { querySelector: () => null }, 'wgamma', repeatN('plate'), false);
   return d;
 }
 
@@ -389,10 +423,9 @@ function renderState(s) {
   $('dataFile').textContent = s.data_file || '';
   DATA_DIR = s.data_dir || DATA_DIR || '';
   paintDataDir();
-  // 默认状态是空数据（不再自动载入示例）：状态栏提示待输入，
-  // 否则用户面对一片空白会以为程序没加载出来。
-  const d = s.data || {};
-  const empty = !(d.bubble && d.bubble.length) && !(d.plate && d.plate.length);
+  // 默认状态是按示例规模铺好的空壳（不再自动载入示例）：状态栏提示待输入，
+  // 行数非 0 但一格没填也算「空」——与后端 is_empty_data 同口径。
+  const empty = !dataHasReadings(s.data || {});
   setStatus(empty
     ? '就绪：尚未载入数据 — 点「载入示例数据」，或在数据表里填写/回读数据'
     : '数据文件：' + (s.data_file || '—'));
@@ -729,12 +762,10 @@ function syncRepeatN(kind, lengths) {
 }
 
 function addRow(kind) {
+  // readData 现在逐行原样收集（不再吃掉空行），连点几次就真加几行；
+  // 新行按当前平行次数铺好空格子，与默认空壳同形状。
   const d = readData();
-  if (kind === 'bubble') {
-    d.bubble.push({ c: null, left: [], right: [], fit: false });
-  } else {
-    d.plate.push({ c: null, gamma: [], fit: false });
-  }
+  d[kind].push(blankRow(kind));
   DATA = d;
   renderRows(kind);
   updateSumPlaceholder();
@@ -804,6 +835,8 @@ async function persistConfig() {
 /* ---------------------------------------------------------------- 清空数据
  * 整体清空保留封面与处理设置（横轴/零点口径/读数方式/平行次数）；
  * 各小块只清自己那一块。都只改内存，点「保存数据」才落盘。
+ * 2026-12 口径：清成「空壳」——行数、平行读数格数保持现状（不乱长、
+ * 不归零），只把格子全部留空；吊片法纯水行保留（清值不删行）。
  */
 const CLEAR_LABELS = {
   cond: '实验条件里的全部数值',
@@ -812,15 +845,25 @@ const CLEAR_LABELS = {
   bubble: '最大气泡压力法的全部数据行',
   plate: '吊片法的全部数据行（含纯水行）',
 };
+function blankTrio() {
+  const n = repeatN('bubble');
+  return { left: range(n).fill(null), right: range(n).fill(null) };
+}
+function blankKeep(rows, kind) {
+  return (rows || []).map(() => blankRow(kind));
+}
 async function clearBlock(kind) {
   if (!STATE) { toast('页面还在初始化，稍候再试'); return; }
   if (!confirm('确定清空' + CLEAR_LABELS[kind] + '？\n（点「保存数据」前不会改动磁盘上的数据文件）')) return;
   const d = readData();
   if (kind === 'cond') DATA_FIELDS.forEach((k) => { d[k] = null; });
-  else if (kind === 'zero') d.zero = { left: [], right: [] };
-  else if (kind === 'water') d.water_bubble = { left: [], right: [] };
-  else if (kind === 'bubble') d.bubble = [];
-  else if (kind === 'plate') { d.plate = []; d.water_plate = []; }
+  else if (kind === 'zero') d.zero = blankTrio();
+  else if (kind === 'water') d.water_bubble = blankTrio();
+  else if (kind === 'bubble') d.bubble = blankKeep(d.bubble, 'bubble');
+  else if (kind === 'plate') {
+    d.plate = blankKeep(d.plate, 'plate');
+    d.water_plate = range(repeatN('plate')).fill(null);
+  }
   DATA = d;
   fillData(DATA);
   await recalc();
@@ -829,12 +872,14 @@ async function clearBlock(kind) {
 async function clearAll() {
   if (!STATE) { toast('页面还在初始化，稍候再试'); return; }
   if (!confirm('确定清空全部实验数据？\n（报告封面与处理设置保留；点「保存数据」前不会改动磁盘上的数据文件）')) return;
-  DATA = {
-    temperature_bubble: null, temperature_plate: null, gamma_water: null,
-    sigma_read: null, sigma_plate: null,
-    zero: { left: [], right: [] }, water_bubble: { left: [], right: [] },
-    bubble: [], water_plate: [], plate: [],
-  };
+  const d = readData();
+  DATA_FIELDS.forEach((k) => { d[k] = null; });
+  d.zero = blankTrio();
+  d.water_bubble = blankTrio();
+  d.bubble = blankKeep(d.bubble, 'bubble');
+  d.plate = blankKeep(d.plate, 'plate');
+  d.water_plate = range(repeatN('plate')).fill(null);
+  DATA = d;
   fillData(DATA);
   await recalc();
   toast('已清空全部实验数据');

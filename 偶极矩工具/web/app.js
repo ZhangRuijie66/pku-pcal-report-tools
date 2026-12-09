@@ -48,11 +48,12 @@ async function api(path, opts) {
 }
 
 /* ------------------------------------------------------- 空数据（待输入）
- * 服务器默认**不再**自动载入示例数据：首屏就是一张空表（键齐全、读数为空）。
- * 空表是正常状态，不是异常，所以渲染必须处处按「没有行」写过守卫：
- * 表格给一行「待输入」占位、数值统一走 num()/pm()（null → 「—」）、
- * 状态栏直接把「待输入」写出来。判据与后端 pcal/dipole.py 的
- * is_empty_data 一致：任何一格能解析成数字的读数都没有，才算待输入。
+ * 服务器默认**不再**自动载入示例读数：首屏按示例数据的行列规模铺**空行**
+ * （溶液 5 行、C′空/平行读数各 2 格），一格数值都没有（null → 输入框留空、
+ * 数值显示「—」）。空表是正常状态，不是异常：判据与后端 pcal/dipole.py 的
+ * is_empty_data 一致——任何一格能解析成数字的读数都没有，才算待输入；
+ * 状态栏直接把「待输入」写出来。仅在**连一行都没有**（旧数据文件）时，
+ * 表格才补一行不带 data-row 的占位提示，readData() 不会把它当成一组提交。
  */
 const _num = (v) => (v === null || v === undefined || v === '' || isNaN(v)
   ? null : Number(v));
@@ -141,31 +142,22 @@ function readData() {
       const el = tr.querySelector('input[data-f="' + f + '"]');
       return el && el.value !== '' ? Number(el.value) : null;
     };
-    const cs = [];
-    [2, 3].forEach((f) => {
-      const el = tr.querySelector('input[data-f="' + f + '"]');
-      if (el && el.value !== '') cs.push(Number(el.value));
-    });
-    const row = { m1: get(0), m2: get(1), c_sample: cs, rho: get(4) };
-    if (row.m1 != null || row.m2 != null || cs.length || row.rho != null) {
-      solutions.push(row);
-    }
+    // **空白行也原样收集**（旧版把整行皆空的行滤掉，「+ 添加一行」刚点的
+    // 空行在下次读取时被吞掉，看起来就像加不了第二行）。两个 C′样 格子
+    // **按位收**：没填的留 null，前端/后端都据此知道这一格是「待填」。
+    solutions.push({ m1: get(0), m2: get(1),
+                     c_sample: [get(2), get(3)], rho: get(4) });
   });
+  const gnum = (id) => {
+    const el = $(id);
+    return !el || el.value === '' ? null : Number(el.value);
+  };
   const d = {
-    T: $('T').value === '' ? null : Number($('T').value),
-    c_empty: [$('c_empty_0').value, $('c_empty_1').value]
-      .filter((v) => v !== '').map(Number),
-    cyclo: { rho: $('rho_cyc').value === '' ? null : Number($('rho_cyc').value),
-             c_sample: [$('c_cyc').value].filter((v) => v !== '').map(Number) },
-    butanol: {
-      rho_de45: $('rho_but').value === '' ? null : Number($('rho_but').value),
-      n: $('n_but').value === '' ? null : Number($('n_but').value),
-    },
-    pycno: {
-      m0: $('m0').value === '' ? null : Number($('m0').value),
-      mw: [$('mw').value].filter((v) => v !== '').map(Number),
-      mB: $('mB').value === '' ? null : Number($('mB').value),
-    },
+    T: gnum('T'),
+    c_empty: [gnum('c_empty_0'), gnum('c_empty_1')],
+    cyclo: { rho: gnum('rho_cyc'), c_sample: [gnum('c_cyc')] },
+    butanol: { rho_de45: gnum('rho_but'), n: gnum('n_but') },
+    pycno: { m0: gnum('m0'), mw: [gnum('mw')], mB: gnum('mB') },
     solutions,
   };
   return d;
@@ -644,8 +636,10 @@ async function importFile() {
 }
 
 function addRow() {
+  // readData() 现在**不丢空行**，所以表里已有空行时也能一直加下去
+  // （旧版空行会被 readData 滤掉，表现为「只剩一行空白时点加行没反应」）。
   const d = readData();
-  d.solutions.push({ m1: null, m2: null, c_sample: [], rho: null });
+  d.solutions.push({ m1: null, m2: null, c_sample: [null, null], rho: null });
   DATA = d;
   renderSolutions();
 }

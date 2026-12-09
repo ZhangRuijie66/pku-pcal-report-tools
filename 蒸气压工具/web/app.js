@@ -84,36 +84,46 @@ function fillData(d) {
   });
 }
 
-/* 默认当前数据是**空表**（服务器不再自动载入示例），所以「一格读数都没有」
- * 是首屏的正常状态。空表也要能渲染：表格留 1 行空白可填、结果表写「待输入」、
- * 不许出现 undefined / NaN。 */
+/* 默认当前数据是**空壳**（服务器按示例数据的行列规模铺空行、读数全空，
+ * 不再自动载入示例读数），所以「表格有行但一格读数都没有」是首屏的正常状态。
+ * 空壳也要能渲染：空位显示为空白格可填、结果表写「待输入」、不许出现
+ * undefined / NaN。计数一律数**填过数的行**（hasReading），
+ * 「这行还没填」和「没有这行」是两回事，不能混。 */
+function hasReading(r) {
+  return !!r && ((r[0] !== null && r[0] !== undefined)
+    || (r[1] !== null && r[1] !== undefined));
+}
 function branchCount(d, key) {
   const b = (d || {})[key] || {};
-  return ((b.atm || []).length) + ((b.series || []).length);
+  return ((b.atm || []).filter(hasReading).length)
+    + ((b.series || []).filter(hasReading).length);
 }
 function dataIsEmpty(d) {
   return LIQUIDS.every((key) => branchCount(d, key) === 0);
 }
 
+/* 逐行原样收集，**空行也保留**：以前在这里把空行过滤掉，于是
+ * 「添加一行」刚 push 的 [null, null] 在下次 readData 时消失，
+ * 表现成「只剩一行空白时点加行没反应」。现在 readData 不做任何过滤，
+ * addRow / addAtmRow 因此可以连续点，每次都真的多出一行。 */
 function readBranch(key) {
   const atm = [];
   document.querySelectorAll('#' + key + 'AtmTable input[data-r]').forEach((inp) => {
     const i = Number(inp.dataset.r);
-    atm[i] = atm[i] || [null, null];
-    atm[i][Number(inp.dataset.c)] = inp.value === '' ? null : Number(inp.value);
+    while (atm.length <= i) atm.push([null, null]);
+    const v = inp.value === '' ? null : Number(inp.value);
+    atm[i][Number(inp.dataset.c)] = Number.isFinite(v) ? v : null;
   });
   const series = [];
   document.querySelectorAll('#' + key + 'SeriesTable tbody tr[data-row]').forEach((tr) => {
-    const cells = [];
+    const cells = [null, null];
     tr.querySelectorAll('input[data-f]').forEach((inp) => {
-      cells[Number(inp.dataset.f)] = inp.value === '' ? null : Number(inp.value);
+      const v = inp.value === '' ? null : Number(inp.value);
+      cells[Number(inp.dataset.f)] = Number.isFinite(v) ? v : null;
     });
-    if (cells[0] != null && cells[1] != null) series.push([cells[0], cells[1]]);
+    series.push([cells[0], cells[1]]);
   });
-  return {
-    atm: (atm || []).filter((r) => r && (r[0] != null || r[1] != null)),
-    series,
-  };
+  return { atm, series };
 }
 
 function readData() {
@@ -255,9 +265,10 @@ function renderState(s) {
   $('dataFile').textContent = s.data_file || '';
   DATA_DIR = s.data_dir || DATA_DIR || '';
   paintDataDir();
-  // 默认是空表（服务器不再自动载入示例），状态栏直接把「待输入」写出来。
+  // 默认是空壳（表格按示例行数铺好空行，但没有任何读数），状态栏直接把
+  // 「待输入」写出来。注意判「有没有数据」看的是填过数的行，不是行数。
   setStatus(s.has_data === false || dataIsEmpty(s.data)
-    ? '待输入：数据表为空，请导入 xlsx/csv、粘贴读数、手工填写，或点「载入示例数据」'
+    ? '待输入：表格已按示例行数铺好空行，请填入读数、导入 xlsx/csv、粘贴，或点「载入示例数据」'
     : '数据文件：' + (s.data_file || '—'));
   renderResults(s);
   renderWarnings(s);

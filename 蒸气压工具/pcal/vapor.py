@@ -78,17 +78,51 @@ def sample_data():
 
 
 # ---------------------------------------------------------------- 空数据
-def empty_data():
-    """空数据形状：键与 :func:`sample_data` / :func:`normalize_data` 齐全，
-    但两支的读数表都是空的。
+def skeleton(template=None):
+    """把一份数据换成同形状的「空壳」：行数、每行的格子数保持不变，
+    所有数值置 None、字符串置空。
 
-    服务器在**没有已保存数据文件**时用它当「当前数据」。以前这里回退
-    `sample_data()`，于是网页一打开就把 2025 年那批示例读数显示成自己的数据，
-    用户没留意就导出报告 —— 报告里全是别人的数（见 server._current_data）。
-    示例现在只能由界面上的「载入示例数据」（`GET /api/sample`）显式载入。
+    没有已保存数据时，表格按示例数据（2025 年那批）的行列规模铺**空行**
+    （水 atm 1 行 + series 10 行，环己烷同构），打开就能照着填；
+    **不预填任何读数**——2025 那批是别人的数据，只借形状不借数值
+    （见 2026-11-29 的要求，示例只能走界面上的「载入示例数据」显式载入）。
     """
-    return {'water': {'atm': [], 'series': []},
-            'cyclo': {'atm': [], 'series': []}}
+    src = template if template is not None else sample_data()
+
+    def blank(v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return None
+        if isinstance(v, str):
+            return ''
+        if isinstance(v, dict):
+            return {key: blank(x) for key, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [blank(x) for x in v]
+        return None
+
+    return blank(src)
+
+
+def empty_data():
+    """空数据形状：键与行数和 :func:`sample_data` 一致，但一格读数都没有。
+
+    以前这里给的是 0 行，网页一打开表格是光的，想「添加一行」加到第二行
+    还会被 readData 的空行过滤吞掉。现在按示例的行列规模铺空行
+    （:func:`skeleton`），服务器回显与落盘都不丢这些占位行；
+    拟合与警告仍只看**填过数**的行（:func:`normalize_data` 默认口径）。
+
+    网页在没有已保存数据文件时用它当「当前数据」。再早以前这里回退
+    `sample_data()`，于是网页一打开就把 2025 年那批示例读数显示成自己的数据
+    （见 server._current_data）。示例现在只能由界面上的「载入示例数据」
+    （`GET /api/sample`）显式载入。
+    """
+    shell = skeleton(sample_data())
+    return {'water': {'atm': shell['water']['atm'],
+                      'series': shell['water']['series']},
+            'cyclo': {'atm': shell['cyclo']['atm'],
+                      'series': shell['cyclo']['series']}}
 
 
 def is_empty_data(data):
@@ -521,8 +555,25 @@ def merge_classified(old, new, target='auto'):
     return out, replaced
 
 
-def normalize_data(data):
-    """界面/JSON 里的数据整理成内核格式：每支 {atm: [[p,t]…], series: […]。}"""
+def _fnum(v):
+    """单元格 → 有限实数；空位 / 非数字返回 None。"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def normalize_data(data, keep_blank=False):
+    """界面/JSON 里的数据整理成内核格式：每支 {atm: [[p,t]…], series: […]。
+
+    · ``keep_blank=False``（内核默认）：只留两个数都合法的行。拟合、警告、
+      「有没有数据」的判定都走这个口径 —— 空壳/占位行不会制造
+      「数据点不足」之类的噪声告警。
+    · ``keep_blank=True``（服务器回显/落盘用）：**空行原样保留成
+      [None, None]**，缺的格子补 None。前端据此知道这一行是「待填」
+      而不是「这一行不存在」，连续点「添加一行」也不会被过滤吞掉。
+    """
     def branch(b):
         out = {'atm': [], 'series': []}
         if not isinstance(b, dict):
@@ -530,10 +581,14 @@ def normalize_data(data):
         for key in ('atm', 'series'):
             for r in b.get(key) or []:
                 try:
-                    p, t = float(r[0]), float(r[1])
-                except (TypeError, ValueError, IndexError):
-                    continue
-                if math.isfinite(p) and math.isfinite(t):
+                    cells = list(r)
+                except TypeError:
+                    cells = []
+                p = _fnum(cells[0]) if len(cells) > 0 else None
+                t = _fnum(cells[1]) if len(cells) > 1 else None
+                if p is not None and t is not None:
+                    out[key].append([p, t])
+                elif keep_blank:
                     out[key].append([p, t])
         return out
 
@@ -694,7 +749,12 @@ def analyze(data, cfg=None, diag=None):
     报告里点数比 csv 少，却不知道少在哪。
     """
     cfg = cfg or {}
+    raw = data
     data = normalize_data(data)
+    # 「占位空行」与「只填了一半的行」要分开看：默认表格按示例行数铺空行
+    # （keep_blank 口径），这些纯占位行**不产生任何警告**；但 p/t 只填了
+    # 一个的行是真被丢掉的读数，必须报出来，否则用户以为已经填上了。
+    blank = normalize_data(raw, keep_blank=True)
     lit = {
         'water': {'tb': float(cfg.get('lit_tb_water') or DEFAULT_LIT['water']['tb']),
                   'dh': float(cfg.get('lit_dh_water') or DEFAULT_LIT['water']['dh'])},
@@ -743,6 +803,15 @@ def analyze(data, cfg=None, diag=None):
             result['warnings'].append(
                 '%s的变压系列只有 %d 个点，拟合主要靠大气压沸点撑着，'
                 '结果仅供参考' % (spec['name'], len(res['series'])))
+        # 只填了一半的行（p/t 缺一个）：被内核丢掉，必须告诉用户。
+        # 纯占位空行（两个都缺）不算 —— 默认表格就带一排空行等着填。
+        for part, label in (('atm', '大气压沸点'), ('series', '变压系列')):
+            halves = sum(1 for r in blank[key][part]
+                         if (r[0] is None) != (r[1] is None))
+            if halves:
+                result['warnings'].append(
+                    '%s的%s表有 %d 行只填了压强或温度中的一个数，'
+                    '该行未参与拟合' % (spec['name'], label, halves))
         # 按液体挂上「被排除的读数」：报告 3.x.1 要写清「原始 N 行里剔了哪几行」
         res['rejected'] = [r for r in result['rejected'] if r.get('key') == key]
         res['dropped_total'] = len(res['rejected'])

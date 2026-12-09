@@ -165,19 +165,25 @@ def _config_from(payload=None):
 
 
 def _normalize_data(data):
-    """整理成内核格式。**非 dict（None / 字符串 / 列表）一律当空表**，
-    不再回退内置示例：半截 JSON 或界面上的空表不该变成 2025 年的读数。"""
+    """整理成内核格式，**空行原样保留**（[None, None] 占位，不丢行）。
+
+    默认表格按示例数据的行列规模铺空行（vapor.empty_data/skeleton），
+    丢了占位行就回到「打开只有 0 行、加行被吞」的老问题。拟合侧不受影响：
+    vapor.analyze 内部走 keep_blank=False 的口径，只看填过数的行。
+
+    **非 dict（None / 字符串 / 列表）一律当空壳**，不再回退内置示例：
+    半截 JSON 或界面上的空表不该变成 2025 年的读数。"""
     if not isinstance(data, dict):
         return vapor.empty_data()
-    return vapor.normalize_data(data)
+    return vapor.normalize_data(data, keep_blank=True)
 
 
 def _current_data():
-    """当前数据：内存 STATE ＞ data/蒸气压数据.json ＞ **空表**。
+    """当前数据：内存 STATE ＞ data/蒸气压数据.json ＞ **与示例同行列规模的空壳**。
 
     最后一级以前是 `vapor.sample_data()`：网页一打开就把 2025 年那批示例读数
-    显示成"我的数据"，用户没注意就一路点到导出报告。现在默认是空结构
-    （键齐全、读数为空，见 vapor.empty_data），示例只能通过界面上的
+    显示成"我的数据"，用户没注意就一路点到导出报告。现在默认是空壳
+    （行数照示例铺、读数全空，见 vapor.empty_data），示例只能通过界面上的
     「载入示例数据」（GET /api/sample）或导入 / 手工录入进来。
     """
     if STATE.get('data') is not None:
@@ -196,9 +202,9 @@ def _data_key(data):
     早先把它挂在「cfg + data」的 key 上，于是用户在界面上改了日期/室温再点
     重算，key 一变诊断就丢了，「被排除的读数」卡片突然空掉，看起来像数据好了。
 
-    空表有自己唯一的指纹（`{"cyclo": …[], "water": …[]}`），与示例/真实数据的
-    指纹不同，所以示例那批诊断不会挂到空表上；`_analysis` 里再加一道
-    「空表不认领历史诊断」的硬保险。
+    空壳（只有占位空行）有自己唯一的指纹（读数为 null），与示例/真实数据的
+    指纹不同，所以示例那批诊断不会挂到空壳上；`_analysis` 里再加一道
+    「没有读数就不认领历史诊断」的硬保险。
     """
     return json.dumps(_normalize_data(data), sort_keys=True, default=str)
 
@@ -305,9 +311,11 @@ def _summary(an):
         'cyclo': _liquid_payload(an['cyclo']),
         'trouton': an['trouton'],
         'p1': an['p1'],
-        # 空表时内核给的是「水还没有数据…」这类分支提示，这里再补一句总账，
-        # 让警告卡第一行就说清现在是待输入状态。
-        'warnings': (['尚未录入实验数据（当前表格为空）：可点「载入示例数据」，'
+        # 空壳时内核给的是「水还没有数据…」这类分支提示，这里再补一句总账，
+        # 让警告卡第一行就说清现在是待输入状态（表格按示例铺了空行，但一格读数
+        # 都没有，所以判「空」看的是有没有读数，不是有没有行）。
+        'warnings': (['尚未录入实验数据（表格已按示例行数铺好空行，尚未填入读数）：'
+                      '可点「载入示例数据」，'
                       '或从数据目录导入 xlsx/csv、粘贴读数、手工填写后再计算。']
                      if empty else []) + list(an['warnings']),
         # 导入诊断：哪些原始读数没进拟合、为什么（界面「被排除的读数」用）

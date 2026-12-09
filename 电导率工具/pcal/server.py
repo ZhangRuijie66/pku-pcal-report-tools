@@ -235,17 +235,20 @@ def _summary(an):
                  'cell_label', 'cell', 'temp', 'compensation')},
         'tables': {k: table_dict(v) for k, v in an.tables.items()},
         'fits': {k: fit_dict(v) for k, v in fits.items()},
-        'lam_hac': an.esa.get('lam_inf'),
-        'sigma_hac': an.esa.get('sigma'),
+        # 空壳（一个读数都没填）时 esa/kmean/kfit 都是 None：
+        # 这里必须原样给 null，**不能取下标**——/api/state 直接 500
+        # 会让整页"初始化失败"，比结果区空着严重得多。
+        'lam_hac': (an.esa or {}).get('lam_inf'),
+        'sigma_hac': (an.esa or {}).get('sigma'),
         'lit_table': an.lit_table,
         'kmean': dict(mean=km['mean'], sigma=km['sigma'],
                       bottles=[dict(k=b['k'], alpha=b['alpha'],
                                     sigma_k=b['sigma_k'],
                                     sigma_kappa=b['sigma_kappa'])
-                               for b in km['bottles']]),
+                               for b in km['bottles']]) if km else None,
         'kfit': dict(K=kf['K'], sigma_K=kf['sigma_K'], k=kf['k'],
                      sigma_k=kf['sigma_k'], b=kf['b'], sigma_b=kf['sigma_b'],
-                     r=kf['r'], x=kf['x'], y=kf['y']),
+                     r=kf['r'], x=kf['x'], y=kf['y']) if kf else None,
         'warnings': an.warnings,
         'out_dir': OUT_DIR,
         'data_dir': cfg.get('data_dir'),
@@ -530,6 +533,13 @@ def _export(cfg):
 
 def _export_locked(cfg):
     an = _analysis(cfg)
+    # 空壳（一个读数都没填）不硬出报告：3.2/3.3 的表会整排变空、表号失去
+    # 意义。给一条指路的错误，前端会原样显示——比生成一份"看起来完成了"
+    # 的空报告友好得多（表面吸附 /api/export 空数据同款口径）。
+    if not an.tables:
+        raise ValueError('还没有填写任何读数：请先在「测量数据」里填入各物种的'
+                         '浓度与 κ（点「加一行」可扩展行数），点「保存测量数据'
+                         '并重算」拿到结果后再生成报告。')
     name = _safe_filename(_report_filename(cfg))
     stem = os.path.splitext(name)[0]
     out_dir = os.path.join(OUT_DIR, stem)

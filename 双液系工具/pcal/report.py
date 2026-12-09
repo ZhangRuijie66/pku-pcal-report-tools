@@ -20,7 +20,7 @@ import os
 
 import numpy as np
 
-from . import plotting
+from . import phase, plotting
 from .docxkit import ReportBuilder
 from .sigfig import k, val, unc, pm, pct
 
@@ -28,6 +28,9 @@ ITALIC = {'italic': True}
 TITLE = '双液体系沸点-成分图的绘制'
 INTRO_BLANK_LINES = 26
 SIG_DIGITS = 2
+#: 表1/表2 最多单列几个折射率读数：再多的读数只进平均值、并在表下注明，
+#: 否则 12~14 列在 16 cm 正文宽里必然折行。
+MAX_REP_COLS = 3
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(HERE, 'assets')
@@ -60,6 +63,53 @@ def _vol(v):
         return '—'
     f = float(v)
     return str(int(round(f))) if abs(f - round(f)) < 1e-9 else ('%g' % f)
+
+
+# ---------------------------------------------------------------- 折射率读数次数
+def _rep(cfg, key, default):
+    """报告按数据里的实际读数次数与界面设定取较大者，保证表格放得下。"""
+    from .analysis import normalize_rep
+    return normalize_rep((cfg or {}).get(key), default)
+
+
+def _read_raw(row, *keys):
+    """取原始读数列表：优先 *_raw，其次数组字段，最后标量字段。"""
+    from .phase import _n_list
+    for key in keys:
+        v = row.get(key)
+        if v:
+            return _n_list(v)
+    return []
+
+
+def _rep_word(r):
+    return '各读一次' if r <= 1 else '各平行测量 %d 次' % r
+
+
+def _cell(*parts):
+    """把一个表头单元格统一成「片段列表」：'V(乙醇) / mL'、('n_{g,1}', ITALIC) …
+    每个单元格必须是一个 list，docxkit.table 才知道表头有几列。"""
+    segs = []
+    for p in parts:
+        if isinstance(p, (list, tuple)):
+            segs.append(tuple(p))
+        else:
+            segs.append((str(p), {}))
+    return segs
+
+
+def _n_head(prefix, j, total):
+    """表头里的读数列表头（片段列表）：单次读数是 n，多次才带序号。"""
+    if total <= 1:
+        return _cell((prefix, ITALIC))
+    return _cell(('%s_{%d}' % (prefix, j), ITALIC))
+
+
+def _n_cells(vals, count):
+    """一行读数按列数展开，缺的补「—」。"""
+    cells = [k(v, 4) if v is not None else '—' for v in (vals or [])[:count]]
+    cells += ['—'] * (count - len(cells))
+    return cells
 
 
 def _fit_deg(fit):
@@ -257,16 +307,16 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             '温度测量及加热控制仪，4 Ω 电阻丝，小滴瓶，刻度移液管数支。')
 
     rb.heading('2.2 实验内容', 2)
-    fig_no = _sec_procedure(rb, analysis, fig_no)
+    fig_no = _sec_procedure(rb, analysis, fig_no, cfg)
 
     # ================================================================ 3 数据与结果
     rb.heading('3 数据与结果')
     log('写工作曲线…')
     fig_no, tbl_no = _sec_curve(rb, analysis, curve, png_curve, png_refit,
-                                fig_no, tbl_no)
+                                fig_no, tbl_no, cfg)
     log('写相图…')
     fig_no, tbl_no = _sec_boiling(rb, analysis, rows, azeo, png_phase,
-                                  fig_no, tbl_no)
+                                  fig_no, tbl_no, cfg)
 
     # ================================================================ 4 结果与结论
     rb.heading('4 结果与结论')
@@ -292,8 +342,10 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
 
 # ---------------------------------------------------------------- 2.2 步骤
-def _sec_procedure(rb, analysis, fig_no=2):
+def _sec_procedure(rb, analysis, fig_no=2, cfg=None):
     rows = analysis['rows']
+    curve_rep = _rep(cfg, 'curve_rep', phase.CURVE_REP_DEFAULT)
+    boil_rep = _rep(cfg, 'boil_rep', phase.BOIL_REP_DEFAULT)
     b = [r for r in rows if r['v_ethanol'] == 20 and r['v_cyclohexane'] != 20]
     a = [r for r in rows if r['v_cyclohexane'] == 20 and r['v_ethanol'] != 20]
 
@@ -324,7 +376,9 @@ def _sec_procedure(rb, analysis, fig_no=2):
         segs += ['；再加入环己烷，称量质量，记为 ']
     segs += [
         ('t', 'm_{2}', ITALIC), '。旋紧瓶盖摇匀，用阿贝折射仪测其折射率 ',
-        ('t', 'n', ITALIC), '（平行测量取平均）。各瓶的实际组成一律由称量质量计算，'
+        ('t', 'n', ITALIC),
+        ('（每瓶读数 %d 次取平均）' % curve_rep if curve_rep > 1 else '（单次测量）'),
+        '。各瓶的实际组成一律由称量质量计算，'
         '不依赖移取体积。纯乙醇与纯环己烷的折射率在沸点测定时一并测得，'
         '与 1~%d 号瓶的数据一起作为工作曲线的数据点。' % n_bottles,
         '以上实验由全组同学分工完成并共享数据。',
@@ -344,7 +398,9 @@ def _sec_procedure(rb, analysis, fig_no=2):
              '待温度稳定（沸腾约 3~5 min）后记下沸点 ', ('t', 'T_{b}', ITALIC),
              ' 与大气压 ', ('t', 'p_{0}', ITALIC), '；'
              '切断电源，用两支干净的滴管分别取支管凹槽处的气相冷凝液和烧瓶中的'
-             '液体各一滴，立即测折射率，各平行两次。' + tail])
+             '液体各一滴，立即测折射率' +
+             ('（气、液各读一次，可按需增加平行读数）' if boil_rep <= 1
+              else '（气、液各平行读 %d 次取平均）' % boil_rep) + '。' + tail])
     fig_no_ret = fig_no
     tail2 = ('然后依次加入 %s mL 乙醇，各重复上述测量。' % eth_add) \
         if have_vols else '然后逐次加入乙醇，各重复上述测量。'
@@ -354,30 +410,71 @@ def _sec_procedure(rb, analysis, fig_no=2):
 
 
 # ---------------------------------------------------------------- 3.1 工作曲线
-def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no):
+def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no,
+               cfg=None):
     fit = curve['fit']
     fit_all = curve['fit_all']
     mode = curve['mode']
     has_removed = bool(curve['removed'])
     x_name = '质量比' if mode == 'ratio' else '质量分数'
+    # 有读数就按数据里的实际次数排表（只读一次的数据不该出现两列「—」），
+    # 一行读数都没有时才用界面设定铺空列；表格最多单列 MAX_REP_COLS 个读数，
+    # 其余只进平均值并在表下注明，否则 16 cm 宽里必然折行。
+    seen = [len(_read_raw(p, 'n_raw', 'n')) for p in curve['points']]
+    actual = max(seen or [0])
+    rep = actual or _rep(cfg, 'curve_rep', phase.CURVE_REP_DEFAULT)
+    cols = min(rep, MAX_REP_COLS)
+    extra = max(0, actual - cols)
 
     rb.heading('3.1 标准工作曲线的绘制', 2)
     rb.heading('3.1.1 原始数据记录', 3)
     n_bottles = max(0, len(curve['points']) - 2)
-    rb.para(['工作曲线的原始数据列于表1。折射率为测量值（平行测量取平均）；'
-             '纯环己烷和纯乙醇的数据在沸点测定实验中获得，'
-             '与 1~%d 号瓶一起按组成从小到大排列，合并编号 ' % n_bottles,
+    n_word = ('每瓶平行读数 %d 次' % rep) if rep > 1 else '折射率为单次测量值'
+    rb.para(['工作曲线的原始数据列于表1。%s%s（平均值参与拟合与反解）；'
+              '纯环己烷和纯乙醇的数据在沸点测定实验中获得，'
+              '与 1~%d 号瓶一起按组成从小到大排列，合并编号 '
+              % (n_word, ('，表中列出前 %d 次读数与平均值' % cols)
+                   if cols < rep or extra
+                   else ('，表中列出全部读数与平均值' if rep > 1 else ''), n_bottles),
              ('t', 'i', ITALIC), ' = 0~%d。' % (n_bottles + 1)])
     tbl_no += 1
+    headers = [_cell('i'), _cell('样品'),
+               _cell(('m_{1}', ITALIC), ' / g'),
+               _cell(('m_{2}', ITALIC), ' / g')]
+    for j in range(1, cols + 1):
+        headers.append(_n_head('n', j, rep))
+    if rep > 1:
+        headers.append(_cell('平均'))
+    headers.append(_cell('参与拟合'))
+    widths = [1.0, 1.9, 1.75, 1.75]
+    n_w = round((16.0 - sum(widths) - 1.75 - (1.55 if rep > 1 else 0.0)) / cols, 3)
+    widths += [n_w] * cols
+    if rep > 1:
+        widths.append(1.55)
+    widths.append(1.75)
     rows = []
     for p in curve['points']:
-        rows.append([str(p['index']), p['label'],
-                     val(p['m1'], 0.0001) if p['m1'] is not None else '—',
-                     val(p['m2'], 0.0001) if p['m2'] is not None else '—',
-                     k(p['n'], 4), '是' if p['in_fit'] else '否'])
+        vals = _read_raw(p, 'n_raw', 'n')
+        line = [str(p['index']), p['label'],
+                val(p['m1'], 0.0001) if p['m1'] is not None else '—',
+                val(p['m2'], 0.0001) if p['m2'] is not None else '—']
+        line += _n_cells(vals, cols)
+        if rep > 1:
+            line.append(k(p['n'], 4) if p['n'] is not None else '—')
+        line.append('是' if p['in_fit'] else '否')
+        rows.append(line)
     rb.caption('表1  工作曲线原始数据（m_{1} 为乙醇质量，m_{2} 为环己烷质量）')
-    rb.table(['i', '样品', 'm_{1} / g', 'm_{2} / g', 'n', '参与拟合'],
-             rows, widths_cm=[1.1, 2.4, 2.6, 2.6, 2.2, 2.0], keep_together=True)
+    rb.table(headers, rows, widths_cm=widths, keep_together=True)
+    notes = []
+    if extra:
+        notes.append('个别样品读数超过 %d 次，未单列的读数已并入平均值' % cols)
+    elif cols < rep:
+        notes.append('表定读数 %d 次，表中列出前 %d 次' % (rep, cols))
+    if rep > 1 and any(len(_read_raw(p, 'n_raw', 'n')) < rep
+                       for p in curve['points']):
+        notes.append('「—」表示该样品未读满 %d 次' % rep)
+    if notes:
+        rb.para('注：%s。' % '；'.join(notes))
 
     rb.heading('3.1.2 工作曲线的拟合', 3)
     if _is_pchip(fit):
@@ -529,40 +626,74 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no):
 
 
 # ---------------------------------------------------------------- 3.2 相图
-def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no):
+def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no, cfg=None):
     fit = analysis['curve']['fit']
     mode = analysis['mode']
+    seen = [max(len(_read_raw(r, 'n_g_raw', 'n_g')),
+                len(_read_raw(r, 'n_l_raw', 'n_l'))) for r in rows]
+    actual = max(seen or [0])
+    rep = actual or _rep(cfg, 'boil_rep', phase.BOIL_REP_DEFAULT)
+    # 气、液两侧各占一列组：6 列读数已经吃满正文宽，再多就只列 2 组
+    cols = min(rep, 2 if actual >= 4 else MAX_REP_COLS)
+    extra = max(0, actual - cols)
     tbl_no += 1
     rb.heading('3.2 沸点和两相成分的测定', 2)
     rb.heading('3.2.1 原始数据记录', 3)
     n_eth_side = len([r for r in rows if r['v_ethanol'] == 20])
+    boil_note = ''
+    if rep > 1:
+        boil_note = ('（平行读数分别反推后取平均，表2 只列出前 %d 次）' % cols
+                     if cols < rep or extra else '（平行读数分别反推后取平均）')
     rb.para('沸点与两相折射率的原始数据列于表2，其中前 %d 组为往 20 mL 乙醇中'
             '依次加入环己烷，其余各组为往 20 mL 环己烷中依次加入乙醇。'
-            % n_eth_side)
+            '气相与液相的折射率%s%s。'
+            % (n_eth_side, _rep_word(rep), boil_note))
     rows3 = []
     for r in rows:
-        ng = (r['n_g_raw'] + [''] * 2)[:2]
-        nl = (r['n_l_raw'] + [''] * 2)[:2]
-        rows3.append([
-            _vol(r['v_ethanol']), _vol(r['v_cyclohexane']),
-            k(ng[0], 4) if ng[0] != '' else '—', k(ng[1], 4) if ng[1] != '' else '—',
-            k(nl[0], 4) if nl[0] != '' else '—', k(nl[1], 4) if nl[1] != '' else '—',
-            k(r['T_c'], 2), k(r['p_kpa'], 1) if r['p_kpa'] is not None else '—',
-        ])
+        ng = _read_raw(r, 'n_g_raw', 'n_g')
+        nl = _read_raw(r, 'n_l_raw', 'n_l')
+        line = [_vol(r['v_ethanol']), _vol(r['v_cyclohexane'])]
+        line += _n_cells(ng, cols)
+        line += _n_cells(nl, cols)
+        line += [k(r['T_c'], 2),
+                 k(r['p_kpa'], 1) if r['p_kpa'] is not None else '—']
+        rows3.append(line)
+    headers = [_cell(('V_{乙醇}', ITALIC), '/mL'),
+               _cell(('V_{环己烷}', ITALIC), '/mL')]
+    for j in range(1, cols + 1):
+        headers.append(_n_head('n_{g}', j, cols))
+    for j in range(1, cols + 1):
+        headers.append(_n_head('n_{l}', j, cols))
+    headers += [_cell('T / ℃'), _cell('p / kPa')]
+    # 列宽总和 = 16.0 cm（正文宽）：读数列越多，体积列让得越多。
+    # 表头 'V_{环己烷}/mL' 需要 2.4 cm、'T / ℃'/'p / kPa' 需要 1.75 cm。
+    n_cols = 2 * cols
+    vw = 2.4
+    n_w = round((16.0 - 2 * vw - 3.5) / n_cols, 3)
+    widths = [vw, vw] + [n_w] * n_cols + [1.75, 1.75]
+    widths[1] = round(widths[1] + (16.0 - sum(widths)), 2)   # 收尾凑满 16 cm
     rb.caption('表2  沸点-成分测定原始数据')
-    rb.table(['V(乙醇) / mL', 'V(环己烷) / mL', 'n_{g,1}', 'n_{g,2}',
-              'n_{l,1}', 'n_{l,2}', 'T_{b} / ℃', 'p_{0} / kPa'],
-             rows3,
-             # 列 1/2 的表头是「V(乙醇) / mL」这类，原来给 2.1/2.3 cm 放不下
-             # （实测可用 1.92/2.12 cm，Word 折成两行）。各加 0.4/0.3 cm，
-             # 其余列各让出 0.05~0.1 cm，总和 16.0 cm = 正文宽（审计 B P1-2）。
-             widths_cm=[2.5, 2.6, 1.8, 1.8, 1.8, 1.8, 1.8, 1.9],
+    rb.table(headers, rows3, widths_cm=[round(w, 2) for w in widths],
              keep_together=False)
+    notes = []
+    if extra:
+        notes.append('个别读数超过 %d 次，未单列的读数已并入平均值' % cols)
+    elif cols < rep:
+        notes.append('表定读数 %d 次，表中列出前 %d 次' % (rep, cols))
+    if rep > 1 and any(max(len(_read_raw(r, 'n_g_raw', 'n_g')),
+                           len(_read_raw(r, 'n_l_raw', 'n_l'))) < rep
+                       for r in rows):
+        notes.append('「—」表示该相未读满 %d 次，表3 的平均值按实际读数计算' % rep)
+    if notes:
+        rb.para('注：%s。' % '；'.join(notes))
 
     rb.heading('3.2.2 沸点-成分相图的绘制', 3)
     tail = ('平行读数分别反推后取平均，作为该相的组成。'
             '将表2按气相组成从小到大重新排列成表3，'
             '温度换算为开尔文（%s）。')
+    if rep <= 1:
+        tail = tail.replace('平行读数分别反推后取平均，作为该相的组成。',
+                            '每个组成的气、液两相各读一次折射率，直接反推为该相组成。')
     ps = [r['p_kpa'] for r in rows if r.get('p_kpa') is not None]
     if ps and max(ps) - min(ps) < 0.05:
         tail = tail % ('各次测量的大气压均为 %s kPa' % k(ps[0], 1))

@@ -151,19 +151,42 @@ class Analysis:
 
         抽出来是为了让**共享数据的每个成员**走完全相同的代码路径：
         组内统计必须用同一套口径，不能各写一份"差不多"的实现。
+
+        空壳口径（2026-12，与双液系一致）：表格按示例行列铺的空行
+        （conc/kappa 都是空串）**只占位、不参与计算也不刷警告**——
+        每个物种只统计"填过数的行"。一个读数都没填时给**一条**友好提示，
+        而不是四个物种各刷一遍"缺少数据/无法解析"。
         """
         self.warnings = []
         self.ctx = conduct.prepare(self.data)
 
+        def _filled(v):
+            return v is not None and str(v).strip() != ''
+
         sols = self.data.get('solutions', {})
+        not_filled = []          # 出现过的键但一行都没填（含空壳）
+        missing = []             # 连键都没有（老文件缺物种）
         for key in conduct.SPECIES_ORDER:
+            label = conduct.SPECIES_LABEL.get(key, key)
             sol = sols.get(key)
-            if not sol or not sol.get('kappa'):
-                self.warnings.append('缺少 %s 的测量数据' % conduct.SPECIES_LABEL.get(key, key))
+            if not sol or not (sol.get('conc') or sol.get('kappa')):
+                missing.append(key)
                 continue
-            rows = conduct.solution_table(sol, self.ctx['kappa_w'])
-            if any(not np.isfinite(r['lam']) for r in rows):
-                self.warnings.append('%s 数据里有无法解析的读数' % conduct.SPECIES_LABEL.get(key, key))
+            conc = sol.get('conc') or []
+            kappa = sol.get('kappa') or []
+            pairs = list(zip(conc, kappa))
+            used = [(c, k) for c, k in pairs if _filled(c) and _filled(k)]
+            if not used:
+                not_filled.append(key)
+                continue
+            junk = sum(1 for c, k in used
+                       if not (_isfinite(conduct.to_float(c))
+                               and _isfinite(conduct.to_float(k))))
+            sol_f = {'conc': [c for c, _k in used],
+                     'kappa': [k for _c, k in used]}
+            rows = conduct.solution_table(sol_f, self.ctx['kappa_w'])
+            if junk:
+                self.warnings.append('%s 数据里有无法解析的读数' % label)
             self.tables[key] = rows
             if key in STRONG_KEYS:
                 self.fits[key] = conduct.kohlrausch(rows)
@@ -181,11 +204,30 @@ class Analysis:
                         '%s 的浓度点不足 2 个，无法拟合 Λm∞。'
                         % conduct.SPECIES_LABEL.get(key, key))
 
-        missing = [k for k in STRONG_KEYS if k not in self.fits]
-        if missing:
-            self.warnings.append('强电解质数据不齐（%s），无法求 Λm∞(HAc)' %
-                                 '、'.join(conduct.SPECIES_LABEL.get(k, k) for k in missing))
+        blank_shell = not self.tables and not (missing and self.fits)
+        if blank_shell and not missing:
+            # 纯空壳（或全是没填过的表）：一条提示就够了，
+            # 不逐物种刷"缺少数据"，也不报"数据不齐"（那是给部分填写者的）。
+            self.warnings.append(
+                '当前表格还没有填写任何读数：行数已按示例数据铺好，'
+                '填完浓度与 κ 后点「保存测量数据并重算」即可得到全部结果。')
             return self
+
+        for key in missing + not_filled:
+            if key in missing:
+                self.warnings.append('缺少 %s 的测量数据'
+                                     % conduct.SPECIES_LABEL.get(key, key))
+            else:
+                self.warnings.append('%s 还没有填写读数（空行已跳过，'
+                                     '不影响其余计算）'
+                                     % conduct.SPECIES_LABEL.get(key, key))
+        lacking = [k for k in STRONG_KEYS if k not in self.fits]
+        if lacking:
+            self.warnings.append('强电解质数据不齐（%s），无法求 Λm∞(HAc)' %
+                                 '、'.join(conduct.SPECIES_LABEL.get(k, k)
+                                          for k in lacking))
+            return self
+        missing = lacking
 
         combo = _usable_combo(self.data.get('combo'), self.fits)
         # 数据文件是**旧版物种口径**（NaNO₃/HNO₃）时要明说：老数据本身还能

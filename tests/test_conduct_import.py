@@ -536,5 +536,139 @@ class ConductServerEndpointTests(_ConductBase):
                         '/api/state 少了快照里的键：%s' % (want - set(s)))
 
 
+class ConductEmptyShellDefaults(_ConductBase):
+    """默认空壳（2026-12 口径）：无已保存数据时按示例行列铺空行、读数全空。
+
+    对齐双液系 skeleton/empty_data 的三条验收：
+      · 行数与每行格子数照 sample_data()，但数值一律留空；
+      · 字符串读数纪律不破——skeleton 只把字符串变 ''，不变成 float/0.0；
+      · 空壳下 /api/state、/api/calc、/api/preview 友好返回，
+        /api/export 明确拦截指路，响应里**不许出现示例特征值**。
+    自检回归（run.py --test、钉 Λm∞/K° 基准）仍走 sample_data()，不受影响。
+    """
+
+    @classmethod
+    def _load_server(cls):
+        cls.srv = support.load_module(TOOL, 'server')
+
+    #: 只在示例数据里出现、空壳/初始落盘文件里绝不允许出现的特征读数
+    SAMPLE_MARKS = ('0.2860', '0.01598', '1.0060', '23.5')
+
+    def test_empty_data_shape_matches_sample_rows_blank_readings(self):
+        samp = self.conduct.sample_data()
+        empty = self.conduct.empty_data()
+        self.assertEqual(sorted(samp), sorted(empty))
+        for key in self.conduct.SPECIES_ORDER:
+            for col in ('conc', 'kappa'):
+                self.assertEqual(len(empty['solutions'][key][col]),
+                                 len(samp['solutions'][key][col]),
+                                 '%s.%s 行数应与示例一致' % (key, col))
+                for v in empty['solutions'][key][col]:
+                    # 空格子 = 空字符串（读数按字符串存储的口径），不是 None/0
+                    self.assertIsInstance(v, str)
+                    self.assertEqual(v, '')
+        # 示例读数仍是字符串（不许被 skeleton 顺手 float 化丢末尾 0）
+        self.assertEqual(samp['solutions']['NaCl']['conc'][4], '1.250')
+        # 标量读数全空
+        for k in ('temp_c', 'kcl_label_uS', 'kcl_after_uS', 'kappa_w_uS',
+                  'cell_constant', 'cell_constant_label', 'compensation'):
+            self.assertIsNone(empty[k], '%s 应为 None（留空等填）' % k)
+        # combo 是结构选项，不是读数：保持默认组合
+        self.assertEqual(empty['combo'], self.conduct.DEFAULT_COMBO)
+        blob = json.dumps(empty, ensure_ascii=False)
+        for mark in self.SAMPLE_MARKS:
+            self.assertNotIn(mark, blob, '空壳里混进了示例特征值 %s' % mark)
+
+    def test_missing_file_initializes_shell_not_sample(self):
+        """新目录首次打开：落盘的是空壳，不是 2025 示例读数。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, self.conduct.DATA_FILENAME)
+            data, pth, warns = self.conduct.load_data_ex(tmp)
+            self.assertEqual(pth, path)
+            self.assertEqual(warns, [])
+            self.assertEqual(data['solutions'], self.conduct.empty_data()['solutions'])
+            # 二次读取（文件已在）：形状不变、依旧是空读数
+            again, _p2, _w2 = self.conduct.load_data_ex(tmp)
+            self.assertEqual(again['solutions'], data['solutions'])
+            with open(path, 'rb') as fh:
+                blob = fh.read().decode('utf-8')
+            for mark in self.SAMPLE_MARKS:
+                self.assertNotIn(mark, blob,
+                                 '初始化的数据文件里出现了示例读数 %s' % mark)
+
+    def test_corrupt_file_falls_back_to_shell(self):
+        """坏 JSON：留证 + 空壳兜底，兜底数据里不许有示例读数。"""
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, self.conduct.DATA_FILENAME)
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write('{这不是合法 JSON')
+            data, _pth, warns = self.conduct.load_data_ex(tmp)
+            self.assertTrue(any('留证' in w for w in warns), warns)
+            self.assertEqual(data['solutions'], self.conduct.empty_data()['solutions'])
+            blob = json.dumps(data, ensure_ascii=False)
+            for mark in self.SAMPLE_MARKS:
+                self.assertNotIn(mark, blob)
+
+    def test_analysis_on_shell_warns_once_not_spammed(self):
+        """空壳整链不崩：0 个物种报数、一条友好提示，不刷"无法解析"。"""
+        ddir, _out = self._env()
+        cfg = self._cfg(data_dir=ddir)
+        an = self.analysis.Analysis(cfg)
+        an.run()                                 # 现场初始化空壳文件
+        self.assertEqual(an.tables, {})
+        self.assertEqual(an.fits, {})
+        self.assertIsNone(an.esa)
+        self.assertIsNone(an.kmean)
+        self.assertIsNone(an.kfit)
+        joined = '；'.join(an.warnings)
+        self.assertIn('还没有填写任何读数', joined)
+        self.assertEqual(sum('无法解析' in w for w in an.warnings), 0, an.warnings)
+        self.assertEqual(sum('缺少' in w for w in an.warnings), 0,
+                         '空壳不该逐物种刷"缺少数据"：%r' % (an.warnings,))
+        # 部分填写：只跳过空行、照常算填过的物种，不刷"缺少"（键还在）
+        data = self.conduct.load_data_ex(ddir)[0]
+        data['solutions']['NaCl']['conc'] = ['25.00', '', '']
+        data['solutions']['NaCl']['kappa'] = ['0.2860', '', '']
+        an2 = self.analysis.Analysis(cfg)
+        an2.data = data
+        an2.compute()
+        self.assertEqual([r['c'] for r in an2.tables['NaCl']], [25.0])
+        self.assertEqual(sum('无法解析' in w for w in an2.warnings), 0)
+
+    def test_server_endpoints_friendly_on_shell(self):
+        """空壳下 state/calc/preview/export_data 正常返回、export 明确拦截。"""
+        ddir, _out = self._env()
+        cfg = self._cfg(data_dir=ddir)
+        an = self.analysis.Analysis(cfg)
+        an.run()
+        s = self.srv._summary(an)                # 曾因 kmean=None 直接 500
+        self.assertTrue(s['ok'])
+        self.assertIsNone(s['kmean'])
+        self.assertIsNone(s['kfit'])
+        self.assertIsNone(s['lam_hac'])
+        self.assertEqual(s['tables'], {})
+        blob = json.dumps(s['data'], ensure_ascii=False)
+        for mark in self.SAMPLE_MARKS:
+            self.assertNotIn(mark, blob, '/api/state 把示例读数带给了前端')
+        # 预览图：无数据也要出 PNG（占位图），不能抛异常
+        png = self.srv._preview('kappa_c', cfg, {})
+        self.assertEqual(png[:4], b'\x89PNG')
+        png2 = self.srv._preview('fit:NaCl', cfg, {})
+        self.assertEqual(png2[:4], b'\x89PNG')
+        # 数据表照常导出（空行进表，回读端认得）
+        r = self.srv._export_data(cfg, None, 'xlsx')
+        self.assertTrue(r['ok'] and os.path.isfile(r['path']))
+        # 报告：空壳拦截并指路（不是崩栈、也不是出一份空表报告）
+        with self.assertRaises(ValueError) as ctx:
+            self.srv._export(cfg)
+        self.assertIn('还没有填写任何读数', str(ctx.exception))
+        # 空壳落盘文件本身不带示例值
+        with open(os.path.join(ddir, self.conduct.DATA_FILENAME), 'rb') as fh:
+            blob = fh.read().decode('utf-8')
+        for mark in self.SAMPLE_MARKS:
+            self.assertNotIn(mark, blob)
+
+
 if __name__ == '__main__':
     unittest.main()

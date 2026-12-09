@@ -7,8 +7,9 @@
   2. 拟合：质量分数口径用三次多项式（折射率在富乙醇端明显变平，
      二次多项式无法同时拟合两端）；质量比口径保留二次多项式作对照；
   3. 离群点判断：学生化残差 |r| > 2 为可疑、|r| > 3 基本可认定；
-  4. 沸点测定：每个组成测沸点与气、液两相折射率（各平行两次），
-     平行读数分别由工作曲线反推后取平均，得两相组成；
+  4. 沸点测定：每个组成测沸点与气、液两相折射率（默认各读一次，
+     标准曲线每个滴瓶默认读三次；次数由 cfg 的 curve_rep / boil_rep 控制，
+     可调整），平行读数分别由工作曲线反推后取平均，得两相组成；
   5. 相图：气相线 / 液相线用弧长参数化的保形三次插值（PCHIP）平滑
      （避免近垂直段被 B 样条画出回环）；两支曲线组成重合处即最低恒沸点；
   6. 误差：由拟合系数的标准差与折射率读数误差传播出组成的标准差。
@@ -31,6 +32,30 @@ AZEO_EDGE_FRACTION = 0.05       # 恒沸点搜索时两端排除的比例（纯�
 #: 各组成变量口径的拟合次数。质量分数用三次（富乙醇端变平），
 #: 质量比沿用参照报告的二次。
 FIT_DEGREE = {'frac': 3, 'ratio': 2}
+
+#: 折射率平行读数次数的默认值与可选范围（讲义口径：标准曲线一个样品读三次，
+#: 沸点测定气/液各读一次；读数次数在界面上可调）。
+CURVE_REP_DEFAULT = 3
+BOIL_REP_DEFAULT = 1
+REP_CHOICES = (1, 2, 3, 4, 5, 6)
+
+
+def _n_list(v):
+    """滴瓶折射率读数：标量（旧数据）与数组（多次读数）统一成 list。"""
+    if v is None:
+        return []
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return [float(x) for x in v if x is not None and np.isfinite(x)]
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return []
+    return [f] if np.isfinite(f) else []
+
+
+def curve_mean_n(b):
+    """滴瓶的平均折射率（无读数返回 None）。"""
+    return _avg(_n_list(b.get('n')))
 
 
 # ---------------------------------------------------------------- 示例数据
@@ -95,23 +120,49 @@ def sample_data():
 
 # ---------------------------------------------------------------- 空数据
 def empty_data():
-    """无已保存数据文件时的当前数据形状：键与 normalize 输出一致、读数为空。
+    """无已保存数据文件时的当前数据形状：与示例数据同行列规模、读数全空。
 
-    打开网页**不再默认载入示例数据**（旧行为：把 2025 年参照数据悄悄填进
+    行数照着 2025 年那批数据铺（7 个滴瓶 + 16 组沸点、气/液各 2 个读数格），
+    打开就能按同样的结构填自己的数；读数一律留空，
+    **不再默认载入示例数据**（旧行为：把 2025 年参照数据悄悄填进
     表格，用户误以为是自己的数据）。要演示/自检请走「载入示例数据」
     （/api/sample → sample_data()）。
     """
-    return {
-        'note': '',
-        'n_cyclohexane': None,
-        'n_ethanol': None,
-        'curve_exclude': [],
-        'curve': [],
-        'boiling': [],
-    }
+    data = skeleton()
+    data['curve_exclude'] = []
+    data['curve'] = [{'m1': None, 'm2': None, 'n': [None] * CURVE_REP_DEFAULT}
+                     for _ in data['curve']]
+    return data
 
 
-# ---------------------------------------------------------------- 小工具
+# ---------------------------------------------------------------- 空数据
+def skeleton(template=None):
+    """把一份数据换成同形状的「空壳」：行数、平行读数个数保持不变，
+    所有数值与文字置空。
+
+    没有已保存数据时，表格按示例数据（2025 年那批）的行列规模铺**空行**，
+    照着填即可；**不预填任何读数**，避免把别人的数当成自己的。
+    字符串一律清空（本模块的数据里没有作为选项值的字符串字段）。
+    """
+    src = template if template is not None else sample_data()
+
+    def blank(v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return None
+        if isinstance(v, str):
+            return ''
+        if isinstance(v, dict):
+            return {key: blank(x) for key, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [blank(x) for x in v]
+        return v
+
+    return blank(src)
+
+
+
 def _avg(vals):
     vals = [v for v in vals if v is not None and np.isfinite(v)]
     return float(np.mean(vals)) if vals else None
@@ -337,13 +388,18 @@ def fit_curve(data, cfg):
     x_b = composition_variable([b.get('m1') for b in bottles],
                                [b.get('m2') for b in bottles], mode)
     pts = [{'index': 0, 'kind': 'pure_cyc', 'label': '纯环己烷',
-            'x': 0.0, 'n': data.get('n_cyclohexane'), 'm1': None, 'm2': None}]
+            'x': 0.0, 'n': data.get('n_cyclohexane'), 'm1': None, 'm2': None,
+            'n_raw': ([data['n_cyclohexane']]
+                      if data.get('n_cyclohexane') is not None else [])}]
     for i, b in enumerate(bottles):
         pts.append({'index': i + 1, 'kind': 'bottle', 'label': '%d 号瓶' % (i + 1),
-                    'x': float(x_b[i]), 'n': b.get('n'),
+                    'x': float(x_b[i]), 'n': curve_mean_n(b),
+                    'n_raw': _n_list(b.get('n')),
                     'm1': b.get('m1'), 'm2': b.get('m2')})
     pts.append({'index': len(bottles) + 1, 'kind': 'pure_eth', 'label': '纯乙醇',
-                'x': 1.0, 'n': data.get('n_ethanol'), 'm1': None, 'm2': None})
+                'x': 1.0, 'n': data.get('n_ethanol'), 'm1': None, 'm2': None,
+                'n_raw': ([data['n_ethanol']]
+                          if data.get('n_ethanol') is not None else [])})
     exclude = [int(i) for i in (data.get('curve_exclude') or [])]
     exclude_set = {i for i in exclude if 0 <= i < len(pts)}
 
@@ -816,14 +872,32 @@ def sigma_composition(fit, x, sigma_n=0.0005):
     return total, parts
 
 
+def _has_reading(row, *keys):
+    """这一行是否填过任何数值（空表占位行全为 None / 空数组）。"""
+    for key in keys:
+        v = (row or {}).get(key)
+        if isinstance(v, (list, tuple, dict)):
+            if any(x is not None for x in v):
+                return True
+        elif v is not None:
+            return True
+    return False
+
+
+def _filled_rows(rows, *keys):
+    return [r for r in (rows or []) if _has_reading(r, *keys)]
+
+
 # ---------------------------------------------------------------- 主入口
 def analyze(data, cfg):
     warnings = []
-    if not data.get('curve'):
+    if not _filled_rows(data.get('curve'), 'm1', 'm2', 'n'):
         warnings.append('工作曲线没有数据点')
-    if not data.get('boiling'):
+    if not _filled_rows(data.get('boiling'), 'v_ethanol', 'v_cyclohexane',
+                        'n_g', 'n_l', 'T_c'):
         warnings.append('沸点测定没有数据点')
-    if len(data.get('boiling') or []) < 4:
+    if len(_filled_rows(data.get('boiling'), 'v_ethanol', 'v_cyclohexane',
+                        'T_c')) < 4:
         warnings.append('沸点测定少于 4 组，相图与恒沸点不可靠')
 
     curve = fit_curve(data, cfg)
@@ -850,7 +924,11 @@ def analyze(data, cfg):
                             '纯乙醇锚点 x=1 不再位于端点，该口径不再适用；'
                             '请把「组成变量」改为质量分数' % max(bx))
     rows = analyze_boiling(data, cfg, curve['fit'])
-    bad = [r for r in rows if not np.isfinite(r['wg']) or not np.isfinite(r['wl'])]
+    # 只统计**真的读了数**却反推不出来的行；空白占位行不算问题，
+    # 否则默认铺的 16 行空表会一打开就报「16 组无法反推」。
+    bad = [r for r in rows
+           if (_n_list(r['n_g_raw']) or _n_list(r['n_l_raw']))
+           and (not np.isfinite(r['wg']) or not np.isfinite(r['wl']))]
     if bad:
         n_eth = data.get('n_ethanol')
         n_cyc = data.get('n_cyclohexane')

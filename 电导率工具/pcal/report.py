@@ -607,20 +607,25 @@ def _sec_strong(rb, an, fit_pngs, hac_ok=True):
              '离子氛，两种效应都阻碍离子在电场下的定向运动。'])
     _finite_fits = [(fits[k]['r'], k) for k in _fit_keys
                     if np.isfinite(fits[k]['r'])]
-    _best_r, _best_key = max(_finite_fits, key=lambda t: abs(t[0]))
-    _abs_r = abs(_best_r)
-    if _abs_r < 0.99:
-        rb.para(['%d 个物种的拟合线性程度略有差别，其中 %s 的线性相对最好'
-                 '（' % (len(_fit_keys), conduct.SPECIES_LABEL[_best_key]),
-                 ('t', '|r|', ITALIC), ('t', ' = %.3f' % _abs_r, ITALIC),
-                 '，最大），但仍有可见的弯曲。线性偏差的来源见 4.1 节：'
-                 '一方面是低浓度端电导率的绝对值小、仪器噪声与溶解 CO_{2} 等'
-                 '杂质的相对影响大；另一方面是电极浸入深度与摆放位置会改变'
-                 '有效电导池面积，这部分对稀溶液尤为显著。'])
-    else:
-        rb.para(['%d 个物种的拟合直线线性都相当好（' % len(_fit_keys),
-                 ('t', '|r|', ITALIC), ' 均优于 0.99），说明在本实验的浓度'
-                 '范围内 Kohlrausch 极限定律成立良好。'])
+    # ⚠ 空壳/每个物种都只填了 1~2 个点时 _finite_fits 是**空的**，
+    # 原来无条件 max() 直接 ValueError——「优雅降级」变成生成失败。
+    # 没有可比的 r 就略过这段分档叙述（server 已拦掉完全无数据的导出，
+    # 这里兜的是"有行但全都退化"的中间态）。
+    if _finite_fits:
+        _best_r, _best_key = max(_finite_fits, key=lambda t: abs(t[0]))
+        _abs_r = abs(_best_r)
+        if _abs_r < 0.99:
+            rb.para(['%d 个物种的拟合线性程度略有差别，其中 %s 的线性相对最好'
+                     '（' % (len(_fit_keys), conduct.SPECIES_LABEL[_best_key]),
+                     ('t', '|r|', ITALIC), ('t', ' = %.3f' % _abs_r, ITALIC),
+                     '，最大），但仍有可见的弯曲。线性偏差的来源见 4.1 节：'
+                     '一方面是低浓度端电导率的绝对值小、仪器噪声与溶解 CO_{2} 等'
+                     '杂质的相对影响大；另一方面是电极浸入深度与摆放位置会改变'
+                     '有效电导池面积，这部分对稀溶液尤为显著。'])
+        else:
+            rb.para(['%d 个物种的拟合直线线性都相当好（' % len(_fit_keys),
+                     ('t', '|r|', ITALIC), ' 均优于 0.99），说明在本实验的浓度'
+                     '范围内 Kohlrausch 极限定律成立良好。'])
 
     rb.heading('3.2.3 极限摩尔电导率的计算', 3)
     rb.para('根据 %d 条拟合直线的截距，得到各强电解质的极限摩尔电导率'

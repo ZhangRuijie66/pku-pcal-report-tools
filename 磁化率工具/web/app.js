@@ -119,9 +119,46 @@ function renderTable(s) {
  * 输入后只走 /api/calc（纯算不落盘），要存盘仍点「保存数据」。
  */
 const COND_LABELS = ['0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓'];
+/* 讲义默认 11 组的组别（与内核 ROW_SPECS / default_rows 一致）：
+ * 匹配这几组的行按静态标签显示；用户「+ 添加一行」追加的行不在这套
+ * 组别里，组别/高度/平行三格可编辑。 */
+const STD_SPECS = [['空管', null, 1],
+                   ['莫尔盐', 5, 1], ['莫尔盐', 6, 1],
+                   ['硫酸铜', 5, 1], ['硫酸铜', 6, 1],
+                   ['亚铁氰化钾', 5, 1], ['亚铁氰化钾', 6, 1],
+                   ['未知样', 5, 1], ['未知样', 5, 2],
+                   ['未知样', 6, 1], ['未知样', 6, 2]];
 let rawTimer = null;
 
 function _cell(v) { return (v === null || v === undefined) ? '' : String(v); }
+
+/** 这一行是不是讲义默认的 11 组之一（高度按数值比较：5.0 === 5）。 */
+function isStdRow(r) {
+  const h = (r.height_cm === null || r.height_cm === undefined)
+    ? null : Number(r.height_cm);
+  const run = Number(r.run || 1);
+  return STD_SPECS.some((s) => s[0] === r.name
+    && (s[1] === null ? h === null : s[1] === h) && s[2] === run);
+}
+
+/**
+ * 「+ 添加一行」：往表尾追加一个空行（组别/高度/平行可编辑）。
+ * 只改 state.data 再整表重建：连点两次就真的多两行。
+ * 本模块没有「先收表再重绘」的 readData——state.data 就是表本身，
+ * 空行不会被过滤掉（服务端 magnetic.normalize 同样不丢空行）。
+ */
+function addRawRow() {
+  if (!state.data || typeof state.data !== 'object') {
+    state.data = { temperature_C: null, rows: [] };
+  }
+  if (!Array.isArray(state.data.rows)) state.data.rows = [];
+  state.data.rows.push({ name: '', height_cm: null, run: 1,
+                         m: [null, null, null, null, null, null],
+                         B: [null, null, null, null, null, null] });
+  renderRaw(state.data);
+  queueRecalc();
+  setStatus('已添加一行 · ' + new Date().toLocaleTimeString());
+}
 
 function renderRaw(data) {
   const t = $('rawTable');
@@ -133,7 +170,8 @@ function renderRaw(data) {
                  && data.temperature_C !== undefined) ? data.temperature_C : '';
   }
   if (!rows.length) {
-    t.innerHTML = '<tr><td class="muted">没有数据：点「载入示例数据」，或直接在表格里输入</td></tr>';
+    t.innerHTML = '<tr><td class="muted">没有数据：点「载入示例数据」、点「+ 添加一行」，'
+                + '或直接在表格里输入</td></tr>';
     return;
   }
   let head = '<thead><tr><th rowspan="2">组别</th><th colspan="6">m / g</th>'
@@ -142,12 +180,23 @@ function renderRaw(data) {
   head += COND_LABELS.map(x => '<th>' + x + '</th>').join('');
   head += '</tr></thead>';
   const body = rows.map((r, ri) => {
-    let label = esc(r.name || '');
-    if (r.height_cm !== null && r.height_cm !== undefined) {
-      label += ' ' + r.height_cm + ' cm';
+    let tds;
+    if (isStdRow(r)) {
+      let label = esc(r.name || '');
+      if (r.height_cm !== null && r.height_cm !== undefined) {
+        label += ' ' + r.height_cm + ' cm';
+      }
+      if (r.name === '未知样') label += '（' + (r.run || 1) + '）';
+      tds = '<td>' + label + '</td>';
+    } else {
+      // 用户追加的行：组别 / 高度 / 平行 都可编辑
+      tds = '<td><input class="raw-name" data-r="' + ri
+          + '" size="7" placeholder="样品名" value="' + esc(r.name || '') + '">'
+          + '<input class="raw-num" data-r="' + ri + '" data-f="height_cm" size="3" '
+          + 'placeholder="高cm" value="' + esc(_cell(r.height_cm)) + '">'
+          + '<input class="raw-num" data-r="' + ri + '" data-f="run" size="2" '
+          + 'placeholder="平行" value="' + esc(_cell(r.run || 1)) + '"></td>';
     }
-    if (r.name === '未知样') label += '（' + (r.run || 1) + '）';
-    let tds = '<td>' + label + '</td>';
     for (let i = 0; i < 6; i++) {
       tds += '<td><input class="raw-input" data-r="' + ri + '" data-k="m" data-i="'
            + i + '" value="' + esc(_cell((r.m || [])[i])) + '"></td>';
@@ -161,6 +210,8 @@ function renderRaw(data) {
   t.innerHTML = head + '<tbody>' + body + '</tbody>';
   t.querySelectorAll('input.raw-input').forEach(
     inp => inp.addEventListener('input', onRawInput));
+  t.querySelectorAll('input.raw-name, input.raw-num').forEach(
+    inp => inp.addEventListener('input', onRawCondInput));
 }
 
 function queueRecalc() {
@@ -191,6 +242,22 @@ function onRawInput(e) {
   if (!Array.isArray(row[key])) row[key] = [null, null, null, null, null, null];
   const val = inp.value.trim();
   row[key][ci] = val === '' ? null : val;
+  queueRecalc();
+}
+
+function onRawCondInput(e) {
+  const inp = e.target;
+  const ri = Number(inp.dataset.r);
+  const field = inp.dataset.f;   // undefined = 组别名
+  if (!state.data || !Array.isArray(state.data.rows)) return;
+  const row = state.data.rows[ri];
+  if (!row) return;
+  const val = inp.value.trim();
+  if (field === 'height_cm' || field === 'run') {
+    row[field] = val === '' ? null : val;   // 数字换算交给服务端，字符串原样存
+  } else {
+    row.name = val;
+  }
   queueRecalc();
 }
 
@@ -595,6 +662,7 @@ async function exportReport() {
 function bindUI() {
   $('btnSample').addEventListener('click', loadSample);
   $('btnClear').addEventListener('click', clearData);
+  if ($('btnAddRow')) $('btnAddRow').addEventListener('click', addRawRow);
   $('btnSaveData').addEventListener('click', saveData);
   $('fileInput').addEventListener('change', (e) => importData(e.target.files[0]));
   $('btnBrowse').addEventListener('click', pickDataDir);

@@ -116,13 +116,19 @@ function readCal() {
   document.querySelectorAll('#calTable tbody tr[data-cal]').forEach((tr) => {
     const c = tr.querySelector('input[data-f="c"]');
     const a = tr.querySelector('input[data-f="alpha"]');
-    if (!c || !a || c.value === '' || a.value === '') return;
-    const idx = points.length;
+    if (!c || !a) return;
+    // ⚠ 空行必须保留（c/alpha 折成 null 一起带回）：一过滤，
+    // 「+ 添加一行」下一次读取就把刚加的空行吞掉（用户长期要求）。
+    // 内核按「填没填」判断这行算不算读数，不靠这里裁掉。
+    const cv = c.value === '' ? null : Number(c.value);
+    const av = a.value === '' ? null : Number(a.value);
+    const idx = points.length;              // 真实行号：剔除勾选跟着它对齐
     // n（重复次数）与 sd（读数的标准差）必须原样带回后端：报告表 1 只示出
     // 「平均值 + 重复次数」，丢了 n 就会把 10 次测量印成 1 次。
     const nEl = tr.querySelector('input[data-f="n"]');
     const n = nEl && nEl.value !== '' ? Math.max(1, Math.round(Number(nEl.value))) : 1;
-    points.push({ c: Number(c.value), alpha: Number(a.value), n: n,
+    points.push({ c: (cv === null || isNaN(cv)) ? null : cv,
+                  alpha: (av === null || isNaN(av)) ? null : av, n: n,
                   sd: (tr._sd === undefined ? null : tr._sd) });
     const ex = tr.querySelector('input[data-f="exclude"]');
     if (ex && ex.checked) exclude.push(idx);
@@ -131,13 +137,15 @@ function readCal() {
 }
 
 function parsePairs(text) {
+  // 逐行解析 t–α：**空行 / 只填了一半的行也保留**（缺的位置记 null）。
+  // 默认表格按示例规模铺的空行、以及「加行后还没填」的行，
+  // 一旦在这里被过滤掉，下一次读取就凭空消失（「添加一行没反应」的病因）。
   const out = [];
   String(text || '').split('\n').forEach((line) => {
     const parts = line.trim().split(/[\s,;]+/).filter((x) => x !== '');
-    if (parts.length < 2) return;
-    const t = Number(parts[0]);
-    const a = Number(parts[1]);
-    if (isFinite(t) && isFinite(a)) out.push([t, a]);
+    const t = parts.length > 0 && isFinite(Number(parts[0])) ? Number(parts[0]) : null;
+    const a = parts.length > 1 && isFinite(Number(parts[1])) ? Number(parts[1]) : null;
+    out.push([t, a]);
   });
   return out;
 }
@@ -146,8 +154,9 @@ function readGroups() {
   const out = [];
   document.querySelectorAll('#groups .group[data-idx]').forEach((box) => {
     const get = (key) => box.querySelector('[data-g="' + key + '"]');
+    // 没有编号的组也带回（label 为空串）：那是等着填的空壳行。
+    // 后端与内核按「填没填」决定是否参与计算，这里过滤会吞掉加行。
     const label = (get('label').value || '').trim();
-    if (!label) return;
     const exTxt = (get('exclude').value || '').trim();
     const exclude = exTxt
       ? exTxt.split(/[\s,;]+/).filter((x) => x !== '').map((x) => Number(x) - 1)
@@ -206,12 +215,14 @@ function renderCal() {
     html += '<tr><td colspan="6" class="hint">待输入：还没有标定点。用上方' +
       '「导入标定表」读静态测量，或点「+ 添加一行」手输 c–α。</td></tr>';
   }
-  // 刷新后把 sd 挂回行元素（readCal 从 tr._sd 取），保证来回不丢
+  // 先落 DOM，再把 sd 挂回**新**行元素（readCal 从 tr._sd 取）。
+  // 原来在 innerHTML 赋值前遍历：挂到的是马上被替换掉的旧节点，
+  // 重算一轮 sd 就静默丢光。
+  $('calTable').innerHTML = html + '</tbody>';
   document.querySelectorAll('#calTable tbody tr[data-cal]').forEach((tr) => {
     const v = tr.getAttribute('data-sd');
     tr._sd = (v === null || v === '') ? null : Number(v);
   });
-  $('calTable').innerHTML = html + '</tbody>';
 }
 
 function renderOrderOptions() {
@@ -226,7 +237,13 @@ function renderOrderOptions() {
 function renderGroups() {
   let html = '';
   (DATA.groups || []).forEach((g, i) => {
-    const dataTxt = (g.data || []).map((p) => p[0] + ' ' + p[1]).join('\n');
+    // 空壳行（t 或 α 为 null）渲染成空行/半空行，绝不显示字面 null；
+    // 点数按「已填」计，避免空壳一打开就谎称「共 16 点」。
+    const filled = (g.data || []).filter((p) => p[0] != null && p[1] != null).length;
+    const dataTxt = (g.data || []).map((p) => {
+      if (p[0] == null && p[1] == null) return '';
+      return (p[0] == null ? '' : p[0]) + ' ' + (p[1] == null ? '' : p[1]);
+    }).join('\n');
     const exTxt = (g.exclude || []).map((x) => x + 1).join(', ');
     html += '<div class="group" data-idx="' + i + '">' +
       '<div class="group-head"><b>' + esc(g.label || ('组' + (i + 1))) + '</b>' +
@@ -250,8 +267,8 @@ function renderGroups() {
       (g.alpha_inf == null ? '' : esc(g.alpha_inf)) + '"></div>' +
       '<div class="field"><label>剔除点序号（从 1 开始）</label><input type="text" data-g="exclude" value="' +
       esc(exTxt) + '" placeholder="例如 6"></div></div>' +
-      '<div class="field"><label>t–α 数据（每行 t α；共 ' +
-      ((g.data || []).length) + ' 点）</label><textarea data-g="data" rows="6">' +
+      '<div class="field"><label>t–α 数据（每行 t α；已填 ' + filled +
+      ' 点，共 ' + (g.data || []).length + ' 行）</label><textarea data-g="data" rows="6">' +
       esc(dataTxt) + '</textarea></div></div>';
   });
   $('groups').innerHTML = html || '<p class="hint">还没有分组——点「载入示例数据」' +
@@ -595,6 +612,8 @@ async function importFile(kind, file, groupIndex) {
 }
 
 function addGroup() {
+  // readData 现在保留空行/空组，所以已有空行时连点也会一次多一行；
+  // 加完立即渲染，下一行就在末尾等着填。
   const d = readData();
   d.groups.push({ label: '新组', acid_nominal: null, acid_true: null,
     alpha_inf: null, exclude: [], data: [] });
@@ -611,8 +630,10 @@ function deleteGroup(i) {
 }
 
 function addCal() {
+  // 同上：readCal 保留空行后，这里连点才每次都真多一行（旧写法先 readData
+  // 过滤掉空行，表格里只剩一行空白时「点加行没反应」）。
   const d = readData();
-  d.calibration.push({ c: null, alpha: null });
+  d.calibration.push({ c: null, alpha: null, n: 1, sd: null });
   DATA = d;
   renderCal();
 }

@@ -116,31 +116,77 @@ def sample_data():
 
 
 # ---------------------------------------------------------------- 空数据
-def empty_data():
-    """空数据形状：键与 sample_data() 齐全，但读数为空、标量留 None。
+def skeleton(template=None):
+    """把一份数据换成同形状的「空壳」：行数、平行读数格数保持不变，
+    所有数值与文字置空（布尔如 fit 原样保留）。
 
-    服务器在**没有已保存数据文件**时用它作当前数据（经 server._normalize_data
-    清洗后标量会被弹出，交给内核默认值），避免把示例数据当成用户实测读数。
-    与前端 app.js 里 clearAll() 构造的形状一致。
+    没有已保存数据时，表格按示例数据（2025 年那批）的行列规模铺**空行**，
+    打开就能照着填；但**一个读数都不预填**——2026-11-29 口径：
+    不许把 2025 年的示例读数悄悄当成用户自己的数据。
+    要演示/自检请走「载入示例数据」（/api/sample → sample_data()）。
     """
-    return {
-        'temperature_bubble': None,
-        'temperature_plate': None,
-        'gamma_water': None,
-        'sigma_read': None,
-        'sigma_plate': None,
-        'zero': {'left': [], 'right': []},
-        'water_bubble': {'left': [], 'right': []},
-        'bubble': [],
-        'water_plate': [],
-        'plate': [],
-    }
+    src = template if template is not None else sample_data()
+
+    def blank(v, key=None):
+        if isinstance(v, bool):
+            # 「拟合」勾选属于示例的**选点数值**（借形状不借数值），清空；
+            # 其余布尔按形状保留。
+            return False if key == 'fit' else v
+        if isinstance(v, (int, float)):
+            return None
+        if isinstance(v, str):
+            return ''
+        if isinstance(v, dict):
+            return {k: blank(x, k) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [blank(x) for x in v]
+        return v
+
+    return blank(src)
+
+
+def empty_data():
+    """空数据形状：键与行列规模同 sample_data()，但一格读数都不填。
+
+    各浓度行数（两法各 8 行）与平行读数格数（3 次）照 2025 年示例铺，
+    服务器在**没有已保存数据文件**时用它作当前数据；标量留 None
+    （经 server._normalize_data 清洗后弹出，交给内核默认值）。
+    与前端 app.js 里 clearAll()/clearBlock() 清出来的形状一致。
+    """
+    return skeleton()
+
+
+def _row_has_c(row):
+    return row.get('c') not in (None, '')
+
+
+def _row_has_reading(row, sides):
+    for key in sides:
+        for v in row.get(key) or []:
+            if v not in (None, ''):
+                return True
+    return False
+
+
+def _row_is_blank(row, sides):
+    """既没填浓度也没填任何读数的占位空行（不进结果、不进报告）。"""
+    if not isinstance(row, dict):
+        return True
+    return not _row_has_c(row) and not _row_has_reading(row, sides)
 
 
 def is_empty_data(data):
-    """两种方法的数据行都没有 → 视为「尚未录入」。"""
+    """两种方法都**没有一行填过数** → 视为「尚未录入」。
+
+    表格现在默认按示例规模铺空占位行（2026-12 口径），
+    所以不能只看数组非空，必须看有没有真正填过的行。
+    """
     d = data or {}
-    return not (d.get('bubble') or d.get('plate'))
+    for key, sides in (('bubble', ('left', 'right')), ('plate', ('gamma',))):
+        for row in d.get(key) or []:
+            if not _row_is_blank(row, sides):
+                return False
+    return True
 
 
 # ---------------------------------------------------------------- 文本/CSV
@@ -475,6 +521,10 @@ def _analyze_bubble(data, cfg):
     rows = []
     row_modes = keys.get('bubble') or []
     for i, it in enumerate(data.get('bubble') or []):
+        # 空占位行（默认铺的 / 「添加一行」加的没读数行）不进结果与报告，
+        # 否则报告表3/表4 会多出整行「0 / —」，导出表也凭空多行。
+        if _row_is_blank(it, ('left', 'right')):
+            continue
         c = float(it.get('c') or 0.0)
         sl = _stats(it.get('left') or [], sigma_read)
         sr = _stats(it.get('right') or [], sigma_read)
@@ -555,6 +605,8 @@ def _analyze_plate(data, cfg):
     water = _stats(data.get('water_plate') or [], sigma_inst)
     rows = []
     for it in data.get('plate') or []:
+        if _row_is_blank(it, ('gamma',)):      # 空占位行不进结果，同上
+            continue
         c = float(it.get('c') or 0.0)
         st = _stats(it.get('gamma') or [], sigma_inst)
         rows.append(dict(c=c, gamma=st['mean'], sigma_gamma=st['sigma'],
@@ -596,18 +648,34 @@ def analyze(data, cfg=None):
     bubble = _analyze_bubble(data, cfg)
     plate = _analyze_plate(data, cfg)
 
-    for m in (bubble, plate):
+    for m, key in ((bubble, 'bubble'), (plate, 'plate')):
+        # m['rows'] 只剩填过数的行（空占位行已在各法分析里剔除），
+        # 下面的提醒只针对真正录入过的行，空壳不会让警告爆炸。
         for r in m['rows']:
             if not np.isfinite(r.get('gamma', np.nan)):
                 warnings.append('%s：c = %g mol·dm⁻³ 的表面张力算不出来（检查高度差/读数）'
                                 % (m['label'], r['c']))
-        if len(m['fit_rows']) < 2:
+        # 默认铺的空壳（有行、一格没填）保持安静；但这一法**真的一行都没有**
+        # （删光了/只做一种方法）时，「无法拟合」的提醒照给（test_quantity_robustness）。
+        raw_n = sum(1 for it in (data.get(key) or []) if isinstance(it, dict))
+        shell_only = bool(raw_n) and not m['rows']
+        if not shell_only and len(m['fit_rows']) < 2:
             warnings.append('%s：线性区选点少于 2 个，无法拟合' % m['label'])
         elif m['fit'] and m['fit']['r2'] < 0.98:
             warnings.append('%s：线性区拟合 R² = %.4f，偏低；建议检查离群点或调整选点'
                             % (m['label'], m['fit']['r2']))
         if np.isfinite(m['gamma_inf']) and m['gamma_inf'] <= 0:
             warnings.append('%s：拟合斜率为正，Γ∞ 为负；检查数据或选点' % m['label'])
+
+    # 有读数但没填浓度的行：内核按 c=0 处理，报告/图里的 lg c 会出错，提前点名
+    no_c = sum(
+        1 for key, sides in (('bubble', ('left', 'right')), ('plate', ('gamma',)))
+        for it in (data.get(key) or [])
+        if isinstance(it, dict) and not _row_has_c(it)
+        and _row_has_reading(it, sides))
+    if no_c:
+        warnings.append('有 %d 行填了读数但没填浓度 c（按 0 处理），'
+                        '报告表格与拟合会出错，请补上浓度' % no_c)
     if bubble['water']['dh'] <= 0:
         warnings.append('最大气泡压力法：纯水高度差 ≤ 0，检查零点与液柱读数')
     if abs(bubble['zero']['dh']) > 0.5:

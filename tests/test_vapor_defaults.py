@@ -4,8 +4,10 @@
 背景：`server._current_data()` 原来在没有已保存数据文件时回退
 `vapor.sample_data()`，于是网页一打开就把 2025 年那批示例读数当成
 「当前数据」——用户没注意就一路点到导出报告，报告里全是别人的数据。
-现在默认是空结构（键与 normalize_data 齐全、读数为空），
-示例只能通过界面上的「载入示例数据」（`GET /api/sample`）显式载入。
+现在默认是「空壳」（与示例数据同行列规模、读数全空；行数照 2025 那批示例
+铺，一个读数都不填），示例只能通过界面上的「载入示例数据」
+（`GET /api/sample`）显式载入。同时空壳/占位行在服务器回显与落盘时
+**不丢行**（否则「添加一行」加到第二行会被空行过滤吞掉）。
 
 用例（对应改动要求）：
   (a) 无保存文件时 /api/state 的当前数据不含任何示例特征值；
@@ -44,8 +46,18 @@ FIX = support.FIXTURES / '蒸气压'
 # 一个都不许出现。取值都用 JSON 序列化后的字面形式（97.6 而不是 97.60），
 # 4969.648… 是水那支的 A（示例拟合结果，见 README §27.7 的基准）。
 SAMPLE_MARKERS = ('81.93', '84.69', '92.82', '58.67', '80.14', '4969.648')
-EMPTY_SHAPE = {'water': {'atm': [], 'series': []},
-               'cyclo': {'atm': [], 'series': []}}
+
+
+def _blank_rows(n):
+    return [[None, None] for _ in range(n)]
+
+
+# 默认空壳 = 与示例数据同行列规模、读数全空（vapor.skeleton 的口径）：
+# 水 atm 1 行 + series 10 行，环己烷同构（见 SAMPLE_ROWS 的分裂结果）。
+SHELL_ROWS = {'water': {'atm': 1, 'series': 10},
+              'cyclo': {'atm': 1, 'series': 10}}
+EMPTY_SHAPE = {k: {p: _blank_rows(n) for p, n in parts.items()}
+               for k, parts in SHELL_ROWS.items()}
 
 
 class VaporDefaultDataTests(unittest.TestCase):
@@ -132,7 +144,8 @@ class VaporDefaultDataTests(unittest.TestCase):
         code, s = self.get_json('/api/state')
         self.assertEqual(code, 200)
         self.assertTrue(s['ok'])
-        self.assertEqual(s['data'], EMPTY_SHAPE, '默认当前数据必须是空表')
+        self.assertEqual(s['data'], EMPTY_SHAPE,
+                         '默认当前数据必须是与示例同行列规模的空壳（读数全空）')
         self.assertFalse(s['has_data'])
         blob = json.dumps(s['data'], ensure_ascii=False)
         for marker in SAMPLE_MARKERS:
@@ -165,14 +178,25 @@ class VaporDefaultDataTests(unittest.TestCase):
             self.assertTrue(self.v.is_empty_data(out))
 
     def test_empty_data_shape_matches_sample_keys(self):
-        """空表与 normalize 输出、示例数据同键（前端按 key 取表不会 undefined）。"""
+        """空壳与示例数据同键、同行列规模，但读数一格都没有（只借形状不借数值）。"""
         empty = self.v.empty_data()
+        sample = self.v.normalize_data(self.v.sample_data())
         self.assertEqual(sorted(empty), sorted(self.v.sample_data()))
-        self.assertEqual(sorted(empty['water']),
-                         sorted(self.v.normalize_data(self.v.sample_data())['water']))
+        self.assertEqual(sorted(empty['water']), sorted(sample['water']))
+        for key in ('water', 'cyclo'):
+            for part in ('atm', 'series'):
+                self.assertEqual(len(empty[key][part]), len(sample[key][part]),
+                                 '%s.%s 行数应与示例一致' % (key, part))
+                for r in empty[key][part]:
+                    self.assertIsNone(r[0], '空壳不许预填压强')
+                    self.assertIsNone(r[1], '空壳不许预填温度')
         self.assertTrue(self.v.is_empty_data(empty))
         self.assertTrue(self.v.is_empty_data(None))
         self.assertFalse(self.v.is_empty_data(self.v.sample_data()))
+        # 内核口径（keep_blank=False）只看填过数的行：空壳归零，不会制造告警
+        self.assertEqual(self.v.normalize_data(empty),
+                         {'water': {'atm': [], 'series': []},
+                          'cyclo': {'atm': [], 'series': []}})
 
     def test_data_key_of_empty_differs_from_sample(self):
         """_data_key 按内容取指纹：空表与示例的键不同，诊断不会互相错挂。"""
@@ -217,6 +241,46 @@ class VaporDefaultDataTests(unittest.TestCase):
         self.assertIn('导出报告', str(ctx.exception))
         self.assertFalse(Path(self.server.DATA_FILE).exists(),
                          '导出失败不该改动数据文件')
+
+    def test_blank_rows_are_preserved_not_dropped(self):
+        """回显/落盘不丢占位行：混合「占位空行 + 半填行 + 完整行」原样保留。
+
+        这正是「添加一行必须能连续点」的服务器侧保证：前端 readData 把
+        [null, null] 发回来，若这里丢行，下一次渲染空行就消失了。"""
+        payload = {'water': {'atm': [[None, None]],
+                             'series': [[None, None], [None, None],
+                                        [60.0, None], [60.0, 85.0]]},
+                   'cyclo': {'atm': [[None, None], [101.2, None]],
+                             'series': []}}
+        code, s = self.post_json('/api/calc', {'config': {}, 'data': payload})
+        self.assertEqual(code, 200)
+        self.assertEqual(s['data']['water']['series'],
+                         [[None, None], [None, None], [60.0, None],
+                          [60.0, 85.0]])
+        self.assertEqual(s['data']['water']['atm'], [[None, None]])
+        self.assertEqual(s['data']['cyclo']['atm'], [[None, None],
+                                                     [101.2, None]])
+        # 水只有 1 个完整行 → 「数据点不足」（填过数的行参与判定）；
+        # 环己烷一格都没有 → 「还没有数据」，占位行不许把它当成有数据。
+        self.assertTrue(any('水的数据点不足' in w for w in s['warnings']),
+                        s['warnings'])
+        self.assertTrue(any('环己烷还没有数据' in w for w in s['warnings']),
+                        s['warnings'])
+        # 半填的行必须点名：被丢掉的读数不能静默消失，且按液体/表分别报告
+        self.assertTrue(any('水的变压系列表有 1 行只填了' in w
+                            for w in s['warnings']), s['warnings'])
+        self.assertTrue(any('环己烷的大气压沸点表有 1 行只填了' in w
+                            for w in s['warnings']), s['warnings'])
+
+    def test_pure_placeholder_rows_make_no_noise(self):
+        """纯空壳喂 /api/calc：除了「待输入」类提示，不许有别的噪声告警。"""
+        code, s = self.post_json('/api/calc',
+                                 {'config': {}, 'data': self.v.empty_data()})
+        self.assertEqual(code, 200)
+        self.assertFalse(any('只填了' in w for w in s['warnings']), s['warnings'])
+        self.assertFalse(any('数据点不足' in w for w in s['warnings']),
+                         '占位空行触发了「数据点不足」：%s' % s['warnings'])
+        self.assertEqual(s['rejected'], [])
 
     # ------------------------------------------------------------ (c) 已保存优先
     def test_saved_json_is_still_loaded(self):
@@ -337,6 +401,16 @@ class VaporDefaultDataTests(unittest.TestCase):
         self.assertIn('待输入', src, '空表时界面没有「待输入」提示')
         self.assertIn("Math.max(rows.length, 1)", src,
                       '大气压表要在空数据时留 1 行空白可填')
+        # 空行必须原样收集：readBranch 里不能再出现「丢掉空行」的过滤，
+        # 否则「添加一行」加到第二行就被吞（用户看到的“加行没反应”）。
+        self.assertIn('function hasReading', src,
+                      '缺少「这行填过数吗」判定（行数 ≠ 读数）')
+        self.assertNotIn('if (cells[0] != null && cells[1] != null)', src,
+                         'readBranch 又在丢弃空行了')
+        self.assertNotIn(".filter((r) => r && (r[0] != null || r[1] != null))",
+                         src, 'readBranch 又在过滤 atm 空行了')
+        self.assertIn('series.push([cells[0], cells[1]])', src,
+                      'series 应当逐行原样收集（含空行）')
 
 
 

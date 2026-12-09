@@ -40,27 +40,94 @@ DATA_KEYS = ('temperature_c', 'sucrose_stock', 'alpha_inf_measured',
 
 
 def empty_data():
-    """空数据结构：键齐全、读数为空 —— 打开界面时的默认状态。
+    """无已保存数据文件时的默认状态：**与示例同规模**的空壳。
 
-    以前没有已保存数据时回退 ``sample_data()``，于是双击打开就看到 2025 年
-    别人的 5 组读数（表、图、报告里全是示例数字），一不留神就导出了一份
-    「不是自己数据」的报告。现在默认是这份空结构：界面上每张表都是空的，
-    ``analyze`` 直接给出「待输入」一类的告警，要示例数据得自己点。
+    行数照着 2025 年那批数据铺（5 个动力学分组、每组 15~18 个 t–α 空格、
+    8 行 c–α 标定），打开就能按同样的结构填自己的数；**读数一律留空**，
+    绝不再默认载入示例读数（旧行为：一打开就看到 2025 年别人的 5 组数据，
+    表、图、报告里全是示例数字）。要演示/自检请走「载入示例数据」
+    （/api/sample → sample_data()）。
 
     键与 ``server._normalize_data`` 的输出一致，所以「空 → 填 → 存 → 读回」
-    来回过一遍形状不变。取值一律用 None / 空列表，绝不用 0 或假读数——
+    来回过一遍形状不变。取值一律用 None / 空串，绝不用 0 或假读数——
     0 会被内核当成真实测量参与计算。
     """
-    return {
-        'temperature_c': None,        # 实验温度 / ℃
-        'sucrose_stock': None,        # 蔗糖母液浓度 / (g·mL⁻¹)
-        'alpha_inf_measured': None,   # α∞ 实验值 / °
-        'alpha_inf_n': 1,             # α∞ 由几次静态读数平均得到
-        'alpha_inf_sd': None,         # 该读数的标准差，未知就是 None（不能是 nan）
-        'calibration': [],            # 旋光度–浓度标定点（c, α, n, sd）
-        'calibration_exclude': [],    # 被剔除的标定点下标
-        'groups': [],                 # 动力学分组（label / 酸浓度 / α–t 数据）
-    }
+    data = skeleton()
+    # 「下标清单」不是读数：skeleton 会把 [5] 折成 [None]，必须清空
+    data['calibration_exclude'] = []
+    # α∞ 的平行次数是「几次读数平均」的口径字段，不是读数本身，默认 1 次
+    data['alpha_inf_n'] = 1
+    data['alpha_inf_sd'] = None
+    # 标定行补齐 normalize 的键（n / sd），保证来回传形状不变
+    data['calibration'] = [{'c': None, 'alpha': None, 'n': 1, 'sd': None}
+                           for _ in data['calibration']]
+    for g in data['groups']:
+        g['exclude'] = []      # 同上：剔除点序号清单
+    return data
+
+
+# ---------------------------------------------------------------- 读数判定
+#
+# 界面默认铺的是**与示例同行列规模的空壳**（组数、每组点数、标定行数照
+# 2025 年示例，读数一律 None）。凡是「这份数据到底填没填」的判断都必须按
+# **填过数的行**来算，不能看行数——否则一打开就变成「有数据」：
+# 导出会放行半份空报告，告警会刷满空组噪声。
+def _num_ok(v):
+    """能当成真实读数解析的数值（None / 空串 / 非数字都不算）。"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(f)
+
+
+def cal_row_filled(p):
+    """标定行是否真填了数（空壳行 c 与 α 都是 None）。"""
+    try:
+        return bool(p) and _num_ok(p.get('c')) and _num_ok(p.get('alpha'))
+    except AttributeError:
+        return False
+
+
+def point_filled(p):
+    """t–α 数据点是否填全（空壳行是 [None, None]）。"""
+    return (isinstance(p, (list, tuple)) and len(p) >= 2
+            and _num_ok(p[0]) and _num_ok(p[1]))
+
+
+def group_filled(g):
+    """一个动力学分组里是否至少填了一个有效数据点。"""
+    try:
+        return any(point_filled(p) for p in ((g or {}).get('data') or []))
+    except AttributeError:
+        return False
+
+
+# ---------------------------------------------------------------- 空壳骨架
+def skeleton(template=None):
+    """把一份数据换成同形状的「空壳」：组数、每组点数、标定行数保持不变，
+    所有数值置 None、字符串清空。
+
+    没有已保存数据时，界面按 2025 年示例的行列规模铺**空行**等着填
+    （5 组 × 16/17/18/15/12 个 t–α 空格、8 行标定）——只借形状、不借数值，
+    「默认不许载入示例读数」（用户 2026-11-29），避免把别人的数当成自己的。
+    """
+    src = template if template is not None else sample_data()
+
+    def blank(v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return None
+        if isinstance(v, str):
+            return ''
+        if isinstance(v, dict):
+            return {key: blank(x) for key, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [blank(x) for x in v]
+        return v
+
+    return blank(src)
 
 
 # ---------------------------------------------------------------- 示例数据
@@ -749,11 +816,15 @@ def analyze(data, cfg=None):
     warnings = []
     # 一条读数都没有（刚打开界面，既没导入也没「载入示例数据」）时先说明白：
     # 现在是「待输入」，不是算错了。放在最前面，界面上的告警卡片第一条就是它。
-    if not (data.get('calibration') or []):
-        if not any((g.get('data') or []) for g in (data.get('groups') or [])):
-            warnings.append('待输入：当前没有任何实验数据（标定点 0 个、'
-                            '动力学数据点 0 个）。点「载入示例数据」可先看完整'
-                            '流程，或导入 xlsx/csv、手工输入读数。')
+    # ⚠ 判据是「**填过数**的行」而不是行数：默认表格按示例规模铺的是空壳
+    # 占位行（8 行标定、每组十几个 [None, None]），它们不算读数。
+    filled_cal = [p for p in (data.get('calibration') or [])
+                  if cal_row_filled(p)]
+    filled_groups = [g for g in (data.get('groups') or []) if group_filled(g)]
+    if not filled_cal and not filled_groups:
+        warnings.append('待输入：当前没有任何实验数据（标定点 0 个、'
+                        '动力学数据点 0 个）。点「载入示例数据」可先看完整'
+                        '流程，或导入 xlsx/csv、手工输入读数。')
     T = float(data.get('temperature_c') or 30.0)
     stock = float(data.get('sucrose_stock') or 0.0)
     c0 = stock / 2.0 if stock else float('nan')
@@ -835,9 +906,14 @@ def analyze(data, cfg=None):
     # ---- 3) 各组动力学
     groups = []
     derived = []          # c(H⁺) 由标称浓度换算得到的组（报告里要标注）
-    for g in data.get('groups') or []:
-        if not g.get('label'):
+    for gi, g in enumerate(data.get('groups') or []):
+        label = str(g.get('label') or '').strip()
+        if not label and not group_filled(g):
+            # 空壳占位组（没编号也没读数）：不进表、不刷「有效数据点只有 0
+            # 个」的噪声告警。填过数却没编号的组照常计算（补一个显示名）。
             continue
+        if not label:
+            g = dict(g, label='组%d' % (gi + 1))
         used = g.get('alpha_inf')
         try:
             used = float(used)

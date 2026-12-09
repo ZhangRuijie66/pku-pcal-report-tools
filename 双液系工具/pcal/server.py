@@ -33,7 +33,7 @@ from pcal import profile
 from pcal import workspace
 from pcal.atomicio import atomic_write_json
 from pcal.analysis import (default_config, default_config_with_saved,  # noqa: E402
-                           load_data, save_data, PERSIST_KEYS)
+                           load_data, save_data, normalize_rep, PERSIST_KEYS)
 
 SETTINGS_FILE = os.path.join(ROOT, 'settings.json')
 STATE = {'analysis': None, 'config': None, 'data': None, 'key': None}
@@ -185,6 +185,11 @@ def _coerce(cfg, payload):
                 cfg[key] = ref
         else:
             cfg[key] = value
+    # 读数次数：界面传字符串/小数都在这里收敛成 1~6 的整数
+    cfg['curve_rep'] = normalize_rep(cfg.get('curve_rep'),
+                                     phase.CURVE_REP_DEFAULT)
+    cfg['boil_rep'] = normalize_rep(cfg.get('boil_rep'),
+                                    phase.BOIL_REP_DEFAULT)
     return cfg
 
 
@@ -202,8 +207,23 @@ def _num(v, default=None):
         return default
 
 
+def _num_keep_blank(v):
+    """读数格子的值：空位保留 None（保住列数），非数字折成 None。"""
+    v = _num(v)
+    return v if v is not None and abs(v) < 1e12 else None
+
+
+def _readings(v, limit=6):
+    """折射率读数数组：标量的旧数据/示例数据自动包成 1 个读数；
+    空位（None）原样保留，前端才知道这一行铺几个格子。"""
+    if isinstance(v, (list, tuple)):
+        return [_num_keep_blank(x) for x in list(v)[:limit]]
+    one = _num_keep_blank(v)
+    return [one] if one is not None else []
+
+
 def _normalize_data(data):
-    # 非 dict / 缺字段一律退化成「空数据」（键齐全、读数为空），
+    # 非 dict / 缺字段一律退化成「空数据」（与示例同行列规模、读数全空），
     # **不再回退成示例数据**：清空某个字段就该是空的，不能被 2025 年
     # 参照值悄悄填回。要示例数据请走「载入示例数据」（/api/sample）。
     if not isinstance(data, dict):
@@ -219,22 +239,19 @@ def _normalize_data(data):
         out[key] = fnum(out.get(key))
     curve = []
     for b in out.get('curve') or []:
-        m1, m2, n = fnum(b.get('m1')), fnum(b.get('m2')), fnum(b.get('n'))
-        if m1 is None and m2 is None:
-            continue
-        curve.append({'m1': m1, 'm2': m2, 'n': n})
+        m1, m2 = fnum(b.get('m1')), fnum(b.get('m2'))
+        # 折射率一律存成读数数组；**空行也保留**：默认表格按示例的行数
+        # 铺空行等着填，丢了就回到「打开只有 0 行」的老问题。
+        curve.append({'m1': m1, 'm2': m2, 'n': _readings(b.get('n'))})
     out['curve'] = curve
     out['curve_exclude'] = [int(i) for i in (out.get('curve_exclude') or [])
                             if str(i).strip() != '']
     boil = []
     for b in out.get('boiling') or []:
-        vE, vC = fnum(b.get('v_ethanol')), fnum(b.get('v_cyclohexane'))
-        if vE is None or vC is None:
-            continue
-        ng = [v for v in (fnum(x) for x in (b.get('n_g') or [])) if v is not None]
-        nl = [v for v in (fnum(x) for x in (b.get('n_l') or [])) if v is not None]
-        boil.append({'v_ethanol': vE, 'v_cyclohexane': vC,
-                     'n_g': ng, 'n_l': nl,
+        boil.append({'v_ethanol': fnum(b.get('v_ethanol')),
+                     'v_cyclohexane': fnum(b.get('v_cyclohexane')),
+                     'n_g': _readings(b.get('n_g')),
+                     'n_l': _readings(b.get('n_l')),
                      'T_c': fnum(b.get('T_c')), 'p_kpa': fnum(b.get('p_kpa'))})
     out['boiling'] = boil
     return out

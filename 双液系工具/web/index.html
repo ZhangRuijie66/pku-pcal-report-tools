@@ -118,12 +118,39 @@ td input[type=checkbox]{transform:scale(1.05)}
             <option value="ratio">质量比 m₁/m₂（2025 参照报告对照）</option>
           </select>
         </div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>标准曲线折射率读数次数</label>
+          <select id="curve_rep">
+            <option value="1">1 次</option>
+            <option value="2">2 次</option>
+            <option value="3">3 次（默认）</option>
+            <option value="4">4 次</option>
+            <option value="5">5 次</option>
+            <option value="6">6 次</option>
+          </select>
+        </div>
+        <div class="field"><label>沸点测定折射率读数次数</label>
+          <select id="boil_rep">
+            <option value="1">1 次（默认）</option>
+            <option value="2">2 次</option>
+            <option value="3">3 次</option>
+            <option value="4">4 次</option>
+            <option value="5">5 次</option>
+            <option value="6">6 次</option>
+          </select>
+        </div>
+      </div>
+      <p class="hint">标准曲线每个滴瓶默认读三次折射率取平均；沸点测定时气相、液相
+        默认各读一次。改次数只会增减表格列数（已填的读数保留），
+        数据里有几个读数就平均几个，报告表头与正文按这里的次数描述。</p>
+      <div class="grid2">
         <div class="field"><label>折射率读数 σ_n</label>
           <input type="number" step="0.0001" id="sigma_n">
         </div>
+        <div class="field"><label>文献恒沸点 /K</label><input type="number" step="0.01" id="lit_T_K"></div>
       </div>
       <div class="grid2">
-        <div class="field"><label>文献恒沸点 /K</label><input type="number" step="0.01" id="lit_T_K"></div>
         <div class="field"><label>文献恒沸组成（乙醇质量分数）</label>
           <input type="number" step="0.0001" id="lit_w"></div>
       </div>
@@ -162,7 +189,7 @@ td input[type=checkbox]{transform:scale(1.05)}
       <div class="btnrow">
         <button class="btn mini" id="btnAddBottle">+ 添加滴瓶</button>
         <button class="btn mini" id="btnImportCurve">从表格导入…</button>
-        <span class="hint" style="margin:0">m₁ = 乙醇质量，m₂ = 环己烷质量；支持 .xlsx / .csv，列名可写「m环己烷」「环己烷质量/g」等。</span>
+        <span class="hint" style="margin:0">m₁ = 乙醇质量，m₂ = 环己烷质量；折射率默认每瓶读 3 次取平均（次数在「处理选项」里调）；支持 .xlsx / .csv，列名可写「m环己烷」「环己烷质量/g」等。</span>
       </div>
     </section>
 

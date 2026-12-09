@@ -1,24 +1,27 @@
 # -*- coding: utf-8 -*-
-"""化学动力学：打开网页**不再**默认载入内置示例数据。
+"""化学动力学：打开网页**不再**默认载入内置示例数据，而是铺示例同规模空壳。
 
-背景（用户 2026-11-28 要求）：``server._current_data()`` 在没有存档时回退
-``kinetics.sample_data()``，于是双击打开就看到 2025 年别人的 5 组读数——
-表格、图、报告里全是示例数字，界面上没有任何地方说明这不是你的数据。
-现在默认是**空结构**（键齐全、读数为空），示例数据只能通过
-「载入示例数据」（GET /api/sample）或导入文件 / 手工输入进来。
+背景（用户 2026-11-28 / 11-29 两条要求）：
+
+  · ``server._current_data()`` 不能回退 ``kinetics.sample_data()``——双击打开
+    就看到 2025 年别人的 5 组读数，表格、图、报告里全是示例数字；
+  · 但表格也不许是 0 行：默认要按**示例数据的行列规模铺空行**（5 组 ×
+    16/17/18/15/12 个 t–α 空格、8 行标定），只借形状、不借数值。
+    「+ 添加一行 / 添加一组」在已有空行时也必须继续一次多一行——
+    任何 readData / _normalize_data 都不许吞掉空行。
 
 判据（SKILL §27：算不了时要**明确表示**，不能蒙一个看起来正常的数）：
 
-  · 「空」必须是明确的空——既不能回退成示例，也不能用 0 冒充读数；
-    空数据的键必须与 ``_normalize_data`` 的输出同键（来回传不丢键）；
-  · 空数据下 /api/state、/api/calc、/api/preview 一律正常回包并给出
+  · 「空」必须是明确的空——读数一律 None（不用 0 冒充），且响应里
+    不出现示例特征值；空壳的键必须与 ``_normalize_data`` 输出同键同形
+    （来回传形状不变）；
+  · 空壳下 /api/state、/api/calc、/api/preview 一律正常回包并给出
     「待输入」告警；导出报告回一条可读错误（400）而不是半份假报告；
+    「填没填」按**填过数的行**判断，不是按行数；
   · 有存档时**存档优先**；/api/sample 的数值逐字不变；
-  · 前端 app.js 在空数据下能 boot（``smoke_app.js`` 真跑，挡的就是
+    ``run.py --test`` 与 ``Analysis(data=None)`` 继续直接用示例数据（钉值）；
+  · 前端 app.js 在空壳下能 boot（``smoke_app.js`` 真跑，挡的就是
     2026-11-14 那种「语法合法、一加载就整页初始化失败」）。
-
-``pcal/analysis.py`` 里 ``Analysis(data=None)`` 仍回退示例数据——那是
-``run.py --test`` 的回归基准，**故意保留**，见 test_analysis_default_keeps_sample。
 """
 from __future__ import annotations
 
@@ -42,6 +45,19 @@ BASELINE_K1 = {'2M': 3.1656675409373375e-04, '3M': 7.435429870092757e-04,
                '4M': 1.1011552744810064e-03, '5M': 1.463675746408441e-03,
                '6M': 2.260454314577324e-03}
 BASELINE_N = 1.9342951649468723
+
+#: 2025 示例数据的行列规模——空壳必须与之同形（只借形状，不借数值）。
+SAMPLE_CAL_ROWS = 8
+SAMPLE_GROUP_POINTS = [16, 17, 18, 15, 12]
+
+#: 响应里绝不该出现的示例特征值（温度 30.0 与换算系数 0.5 除外：
+#: 前者是 analyze 的默认口径、后者来自 config，都与读数无关）。
+SAMPLE_SIGNATURES = ('6M', '5M', '4M', '3M', '2M', '3.015', '2.27748',
+                     '131.879', '6.88', '16.25', '1.530')
+#: 渲染 HTML 的探针只查数值特征——「编号（如 4M）」是界面固定提示文字，
+#: 不是数据泄漏。
+SAMPLE_VALUE_SIGNATURES = ('3.015', '2.27748', '131.879', '6.88', '16.25',
+                           '1.530')
 
 
 class KineticsDefaultsTests(unittest.TestCase):
@@ -137,43 +153,132 @@ class KineticsDefaultsTests(unittest.TestCase):
 
     # ------------------------------------------------------------ 空结构本身
     def test_empty_data_shape_matches_normalize_output(self):
-        """空数据与 normalize 的输出**同键**：来回传一次不会多出/丢失键。"""
+        """空壳与 normalize 的输出**同键同形**：来回传一次形状不变。
+
+        行数/组数/每组点数与示例一致（2026-11-29 要求默认铺合理行数），
+        但读数一律 None（不许带示例数值，也不许用 0 冒充）。
+        """
         empty = self.kin.empty_data()
-        self.assertEqual(set(empty), set(self.srv._normalize_data(None)))
+        sample = self.kin.sample_data()
+        norm = self.srv._normalize_data(None)
+        self.assertEqual(set(empty), set(norm))
         self.assertEqual(set(empty), set(self.srv._normalize_data({})))
         self.assertEqual(set(empty), set(self.kin.DATA_KEYS))
         # 键的集合就是内核真的会读的那些（外加 groups/calibration 的骨架）
-        self.assertEqual(set(self.kin.sample_data()) - set(empty), set())
-        # 读数为空，且不用 0 冒充真实测量
-        self.assertEqual(empty['calibration'], [])
+        self.assertEqual(set(sample) - set(empty), set())
+        # 规模与示例一致：8 行标定、5 组 × 16/17/18/15/12 个空格
+        self.assertEqual(len(empty['calibration']), SAMPLE_CAL_ROWS)
+        self.assertEqual([len(g['data']) for g in empty['groups']],
+                         SAMPLE_GROUP_POINTS)
+        # 标定行补齐 normalize 的键，读数为 None
+        for p in empty['calibration']:
+            self.assertEqual(set(p), {'c', 'alpha', 'n', 'sd'})
+            self.assertIsNone(p['c'], '占位行 c 必须是 None，不能是 0')
+            self.assertIsNone(p['alpha'])
+            self.assertIsNone(p['sd'])
+            self.assertEqual(p['n'], 1)
         self.assertEqual(empty['calibration_exclude'], [])
-        self.assertEqual(empty['groups'], [])
+        for g in empty['groups']:
+            self.assertEqual(set(g), {'label', 'acid_nominal', 'acid_true',
+                                      'alpha_inf', 'exclude', 'data'})
+            self.assertEqual(g['label'], '', '占位组不许预填编号')
+            self.assertEqual(g['exclude'], [])
+            self.assertIsNone(g['acid_nominal'])
+            self.assertIsNone(g['acid_true'])
+            self.assertIsNone(g['alpha_inf'])
+            for t, a in g['data']:
+                self.assertIsNone(t)
+                self.assertIsNone(a)
         for key in ('temperature_c', 'sucrose_stock', 'alpha_inf_measured',
                     'alpha_inf_sd'):
             self.assertIsNone(empty[key], '%s 必须是 None，不能是 0' % key)
         self.assertEqual(empty['alpha_inf_n'], 1)
+        # normalize 幂等：空壳再规整一次不丢行、不折形
+        self.assertEqual(norm['calibration'], empty['calibration'])
+        self.assertEqual(norm['groups'], empty['groups'])
+        # 与示例同规模但不含任何示例数值
+        self.assertEqual(len(sample['groups']), len(empty['groups']))
+        blob = json.dumps(empty, ensure_ascii=False)
+        for probe in SAMPLE_SIGNATURES:
+            self.assertNotIn(probe, blob, '空壳里漏出了示例值 %r' % probe)
         # 每次调用给新对象，改一份不会串到下一份
         empty['groups'].append({'label': 'X'})
-        self.assertEqual(self.kin.empty_data()['groups'], [])
+        empty['calibration'][0]['c'] = 9.9
+        fresh = self.kin.empty_data()
+        self.assertEqual(len(fresh['groups']), len(sample['groups']))
+        self.assertIsNone(fresh['calibration'][0]['c'])
+
+    def test_skeleton_only_borrows_shape_not_values(self):
+        """skeleton：数值→None、字符串→''、列表等长；下标清单在 empty_data 清空。"""
+        src = {'a': 1.5, 's': 'x', 'l': [[1, 2], [3, 4]], 'd': {'n': 3},
+               'b': True}
+        out = self.kin.skeleton(src)
+        self.assertEqual(out, {'a': None, 's': '', 'l': [[None, None],
+                                                          [None, None]],
+                               'd': {'n': None}, 'b': True})
+        # 传入自定义模板也同形
+        custom = self.kin.skeleton(self.kin.sample_data())
+        self.assertEqual([len(g['data']) for g in custom['groups']],
+                         SAMPLE_GROUP_POINTS)
+        self.assertEqual(custom['calibration_exclude'], [None])  # empty_data 里才清掉
+        self.assertEqual(custom['groups'][4]['exclude'], [None])
 
     def test_normalize_non_dict_is_empty_not_sample(self):
-        """坏存档 / 请求没带 data → 空结构，绝不回退示例数据（旧行为）。"""
+        """坏存档 / 请求没带 data → 空壳（示例同规模、读数全 None），绝不回退示例。"""
         for bad in (None, [], 'x', 0, object()):
             out = self.srv._normalize_data(bad)
-            self.assertEqual(out['groups'], [], '输入 %r 不该回退示例' % (bad,))
-            self.assertEqual(out['calibration'], [])
-            self.assertIsNone(out['temperature_c'])
+            self.assertEqual([len(g['data']) for g in out['groups']],
+                             SAMPLE_GROUP_POINTS,
+                             '输入 %r 应铺示例同规模空行' % (bad,))
+            self.assertTrue(all(not self.kin.group_filled(g)
+                                for g in out['groups']),
+                            '空壳组不许有填过的读数')
+            self.assertTrue(all(not self.kin.cal_row_filled(p)
+                                for p in out['calibration']))
             self.assertNotIn('6M', [g.get('label') for g in out['groups']])
+            self.assertIsNone(out['temperature_c'])
 
-    def test_current_data_without_file_is_empty(self):
+    def test_normalize_keeps_blank_rows_and_groups(self):
+        """空行/空组过一遍 normalize 不丢——「添加一行被吞」的后端病根。"""
+        data = self.kin.empty_data()
+        data['groups'].append({'label': '新组', 'acid_nominal': None,
+                               'acid_true': None, 'alpha_inf': None,
+                               'exclude': [], 'data': []})
+        data['calibration'].append({'c': None, 'alpha': None})
+        out = self.srv._normalize_data(data)
+        self.assertEqual(len(out['groups']), len(data['groups']),
+                         'normalize 丢掉了空组')
+        self.assertEqual(len(out['calibration']), len(data['calibration']),
+                         'normalize 丢掉了空标定点行')
+        self.assertEqual(out['groups'][-1]['label'], '新组')
+        self.assertEqual(out['groups'][-1]['data'], [])
+        self.assertIsNone(out['calibration'][-1]['c'])
+        # 半填的点也保留空位（t 有 α 无）
+        g = out['groups'][-1]
+        g['data'] = [[60, None], [None, 1.2]]
+        again = self.srv._normalize_data(out)
+        self.assertEqual(again['groups'][-1]['data'],
+                         [[60, None], [None, 1.2]])
+
+    def test_current_data_without_file_is_empty_shell(self):
+        """无存档时：行数与示例一致、读数全 None、不含示例特征值。"""
         self.assertFalse(os.path.exists(self.data_file))
         cur = self.srv._current_data()
-        self.assertEqual(cur['groups'], [])
-        self.assertEqual(cur['calibration'], [])
-        # 半截 JSON 同样只能是空，不能是示例
+        sample = self.kin.sample_data()
+        self.assertEqual([len(g['data']) for g in cur['groups']],
+                         [len(g['data']) for g in sample['groups']])
+        self.assertTrue(all(not self.kin.group_filled(g) for g in cur['groups']))
+        self.assertTrue(all(not self.kin.cal_row_filled(p)
+                            for p in cur['calibration']))
+        blob = json.dumps(cur, ensure_ascii=False)
+        for probe in SAMPLE_SIGNATURES:
+            self.assertNotIn(probe, blob)
+        # 半截 JSON 同样只能是空壳，不能是示例
         with open(self.data_file, 'w', encoding='utf-8') as fh:
             fh.write('{"groups": [')
-        self.assertEqual(self.srv._current_data()['groups'], [])
+        cur2 = self.srv._current_data()
+        self.assertTrue(all(not self.kin.group_filled(g) for g in cur2['groups']))
+        self.assertTrue(all(g['label'] == '' for g in cur2['groups']))
 
     def test_analysis_default_keeps_sample(self):
         """``run.py --test`` 的基准依赖 ``Analysis(data=None)`` → 示例，保留。"""
@@ -189,11 +294,23 @@ class KineticsDefaultsTests(unittest.TestCase):
         self.assertEqual(code, 200, body.get('error'))
         self.assertTrue(body['ok'])
         sample = self.kin.sample_data()
-        # 数据段是空的
-        self.assertEqual(body['data']['groups'], [])
-        self.assertEqual(body['data']['calibration'], [])
+        # 数据段是空壳：行数/点数与示例一致，读数全 None
         self.assertEqual(set(body['data']), set(self.kin.DATA_KEYS))
-        # 计算段没有任何示例特征值
+        self.assertEqual([len(g['data']) for g in body['data']['groups']],
+                         SAMPLE_GROUP_POINTS)
+        self.assertEqual(len(body['data']['calibration']), SAMPLE_CAL_ROWS)
+        self.assertTrue(all(g['label'] == '' for g in body['data']['groups']))
+        self.assertTrue(all(not self.kin.group_filled(g)
+                            for g in body['data']['groups']))
+        self.assertTrue(all(not self.kin.cal_row_filled(p)
+                            for p in body['data']['calibration']))
+        # 响应里不出现示例特征值（config 段除外：order_group 默认就叫 '4M'）
+        for seg in (body['data'], body['groups'], body['calibration'],
+                    body['alpha_inf']):
+            blob = json.dumps(seg, ensure_ascii=False, default=str)
+            for probe in SAMPLE_SIGNATURES:
+                self.assertNotIn(probe, blob, '段里漏出示例值 %r' % probe)
+        # 计算段没有任何示例结果
         self.assertEqual(body['groups'], [])
         self.assertEqual(body['calibration']['points'], [])
         self.assertEqual(body['calibration']['n'], 0)
@@ -213,10 +330,15 @@ class KineticsDefaultsTests(unittest.TestCase):
             self.assertNotIn(label, body['group_labels'])
         self.assertNotIn(sample['alpha_inf_measured'],
                          [body['alpha_inf']['measured']])
-        # 并且明确告诉用户「待输入」
+        # 并且明确告诉用户「待输入」——空壳有行但没读数，不能骗它「有数据」
         self.assertTrue(any('待输入' in w for w in body['warnings']),
                         '空数据必须给出「待输入」告警，实际：%s'
                         % body['warnings'])
+        # 空壳也不该刷**逐组**噪声（「X：有效数据点只有 0 个」这类）。
+        # 整体性的「数据不足/标定点少于 2 个」是实话，允许保留。
+        noisy = [w for w in body['warnings']
+                 if '有效数据点只有' in w or '检查 α−α∞' in w]
+        self.assertEqual(noisy, [], '空壳刷了逐组噪声：%s' % body['warnings'])
 
     def test_api_calc_with_empty_data_warns_and_does_not_crash(self):
         for payload in (self._calc_payload(self.kin.empty_data()),
@@ -226,6 +348,11 @@ class KineticsDefaultsTests(unittest.TestCase):
             self.assertEqual(code, 200, body.get('error'))
             self.assertTrue(body['ok'])
             self.assertEqual(body['groups'], [])
+            # 回传的 data 是示例同规模空壳（不丢行），读数全 None
+            self.assertEqual([len(g['data']) for g in body['data']['groups']],
+                             SAMPLE_GROUP_POINTS)
+            self.assertTrue(all(not self.kin.group_filled(g)
+                                for g in body['data']['groups']))
             self.assertIsNone(body['rate_law'])
             self.assertTrue(any('待输入' in w for w in body['warnings']),
                             payload)
@@ -248,12 +375,21 @@ class KineticsDefaultsTests(unittest.TestCase):
                             'kind=%s 回的不是 PNG：%r' % (kind, raw[:40]))
 
     def test_api_export_empty_data_gives_friendly_error(self):
-        """没有读数就导出 → 可读错误（400），不是 500、也不是半份示例报告。"""
-        # _is_blank 的判据：有标定行或有任何 t–α 点就不算空
+        """没有填过数就导出 → 可读错误（400），不是 500、也不是半份示例报告。
+
+        ⚠ 判据是「填没填」而不是「有没有行」：空壳有 8 行标定、5 组空格，
+        按行数判断会放行一份满屏「—」的假报告。
+        """
         self.assertTrue(self.srv._is_blank(self.kin.empty_data()))
+        self.assertTrue(self.srv._is_blank(self.srv._normalize_data(None)))
         self.assertTrue(self.srv._is_blank(
             {'calibration': [], 'groups': [{'label': 'A', 'data': []}]}))
         self.assertTrue(self.srv._is_blank('不是 dict'))     # 请求体写错也不能抛
+        self.assertTrue(self.srv._is_blank(          # 空壳行没填数，仍算空
+            {'calibration': [{'c': None, 'alpha': None, 'n': 1, 'sd': None}],
+             'groups': [{'label': 'A', 'data': [[None, None], [None, None]]}]}))
+        self.assertTrue(self.srv._is_blank(          # 半填（只有 t）也不算读数
+            {'groups': [{'label': 'A', 'data': [[60, None]]}]}))
         self.assertFalse(self.srv._is_blank(
             {'calibration': [{'c': 0.01, 'alpha': 1.5}]}))
         self.assertFalse(self.srv._is_blank(
@@ -306,10 +442,17 @@ class KineticsDefaultsTests(unittest.TestCase):
         self.assertAlmostEqual(d['sucrose_stock'], 0.050)
         self.assertAlmostEqual(d['alpha_inf_measured'], -1.10)
         self.assertEqual(d['groups'][0]['data'][0], [131.879, 2.27748])
-        # 取示例不会顺手把示例写进当前数据（/api/state 之后仍是空的）
+        # 取示例不会顺手把示例写进当前数据（/api/state 之后仍是空壳）
         code2, after = self._json('GET', '/api/state')
         self.assertEqual(code2, 200)
-        self.assertEqual(after['data']['groups'], [])
+        self.assertEqual([len(g['data']) for g in after['data']['groups']],
+                         SAMPLE_GROUP_POINTS)
+        self.assertTrue(all(not self.kin.group_filled(g)
+                            for g in after['data']['groups']),
+                        '取示例后当前数据仍应是空壳')
+        blob = json.dumps(after['data'], ensure_ascii=False)
+        for probe in SAMPLE_SIGNATURES:
+            self.assertNotIn(probe, blob)
         self.assertFalse(os.path.exists(self.data_file),
                          '/api/sample 不该写存档')
 
@@ -362,7 +505,11 @@ class KineticsDefaultsTests(unittest.TestCase):
         self.assertEqual(state['groups'][0]['n'], 4)
 
     def test_saved_group_without_points_is_reported_blank(self):
-        """存档里只有分组、一条 t–α 都没有 → 照实报空，绝不回填示例。"""
+        """存档里只有分组、一条 t–α 都没有 → 照实报空，绝不回填示例。
+
+        用意（保留）：保存过但缺点数的组必须被点名（「有效数据点只有 0 个」），
+        而不是被当成空壳悄悄丢掉；同时空壳的其余占位行不许跟着刷噪声。
+        """
         saved = dict(self.kin.empty_data(),
                      groups=[{'label': 'X1', 'acid_nominal': None,
                               'acid_true': None, 'alpha_inf': None,
@@ -374,12 +521,19 @@ class KineticsDefaultsTests(unittest.TestCase):
         labels = [g['label'] for g in state['data']['groups']]
         self.assertEqual(labels, ['X1'])
         self.assertNotIn('4M', labels)
+        # 填过数的判据：空壳标定行不算读数 → 仍然「待输入」
         self.assertTrue(any('待输入' in w for w in state['warnings']),
                         state['warnings'])
+        # X1 是保存过的组：进结果表并被点名，不能静默消失
+        self.assertEqual([g['label'] for g in state['groups']], ['X1'])
+        self.assertEqual(state['groups'][0]['n'], 0)
+        self.assertTrue(any('X1' in w and '有效数据点只有 0 个' in w
+                            for w in state['warnings']),
+                        '保存过但缺点数的组要报「空白」：%s' % state['warnings'])
 
     # ------------------------------------------------------------ 前端
     def test_app_boots_on_empty_state(self):
-        """真跑 web/app.js：空数据下 boot 正常，且不渲染出 undefined/NaN。
+        """真跑 web/app.js：空壳状态下 boot 正常，且不渲染出 undefined/NaN/null。
 
         用**真实**的 /api/state 响应当夹具（而不是手写假数据）：字段对不上
         时报的是假数据的错，会淹没真正的前端 bug。
@@ -407,9 +561,14 @@ class KineticsDefaultsTests(unittest.TestCase):
                          % out[-1500:])
         self.assertIn('GROUPS_HTML_BEGIN', out)
         html = out.split('GROUPS_HTML_BEGIN', 1)[1].split('GROUPS_HTML_END', 1)[0]
-        self.assertIn('还没有分组', html, '空数据要说明「还没有分组」')
+        # 默认就要有合理行数：5 张分组卡片（组 0~4），读数格子是空的
+        self.assertIn('data-idx="4"', html, '空壳应铺出 5 张分组卡片')
+        self.assertNotIn('data-idx="5"', html)
+        self.assertIn('已填 0 点', html, '空壳卡片要说明一条都没填')
         for bad in ('undefined', 'NaN', 'null', '[object Object]'):
             self.assertNotIn(bad, html, '分组卡片里漏出了 %r' % bad)
+        for probe in SAMPLE_VALUE_SIGNATURES:
+            self.assertNotIn(probe, html, '分组卡片漏出示例读数 %r' % probe)
         # 空态分支在源码里（渲染函数遇到 0 条不能只剩光秃秃的表头）
         src = (support.REPO_ROOT / TOOL / 'web' / 'app.js').read_text(
             encoding='utf-8')
@@ -417,8 +576,153 @@ class KineticsDefaultsTests(unittest.TestCase):
         self.assertIn('function milli(', src,
                       'k₁ 换算成 10⁻³ 前必须先判空（null*1e3===0 会印成 0.000）')
 
+    def test_app_add_row_twice_keeps_both(self):
+        """「+ 添加一行 / 添加一组」在已有空行时连点两次，必须真的多两行。
+
+        病因（用户长期要求修的那条）：addXxx() 先 readData()，而旧 readData
+        把空行过滤掉——表格只剩空行时点加行就像没反应。现在 readCal/readGroups
+        保留空行，这里在 node 里给 DOM 桩补上「按已渲染 HTML 读行」的能力，
+        真跑 addCal/addGroup 各两次钉住行为。
+        """
+        import shutil
+        import subprocess
+
+        node = shutil.which('node')
+        self.assertIsNotNone(node, '应有 node')
+        state = self._json('GET', '/api/state')[1]
+        sf = os.path.join(self.tmp.name, 'shell_state.json')
+        with open(sf, 'w', encoding='utf-8') as fh:
+            json.dump(state, fh, ensure_ascii=False)
+        script = os.path.join(self.tmp.name, 'addrow_probe.js')
+        # 复用 smoke_app.js 的 DOM 桩（截到触发 boot 之前），不能改共用本体。
+        harness = (support.REPO_ROOT / 'tests' / 'smoke_app.js').read_text(
+            encoding='utf-8')
+        head = harness.split('// 触发 boot')[0]
+        app_js = str(support.REPO_ROOT / TOOL / 'web' / 'app.js')
+        shim = r"""
+// —— 探针用的最小 DOM 读回：把已渲染的 innerHTML 解析成行对象 ——
+function parseCalRows() {
+  const html = String(store.get('calTable').innerHTML || '');
+  const out = [];
+  html.split('<tr data-cal="').slice(1).forEach((chunk) => {
+    const tr = {
+      _vals: {}, _checked: {},
+      querySelector(sel) {
+        const m = /\[data-f="(\w+)"\]/.exec(sel);
+        if (!m || !(m[1] in this._vals)) return null;
+        return { value: this._vals[m[1]], checked: !!this._checked[m[1]] };
+      },
+    };
+    const re = /<input\b[^>]*>/g;
+    let tm;
+    while ((tm = re.exec(chunk))) {
+      const tag = tm[0];
+      const f = (/data-f="(\w+)"/.exec(tag) || [])[1];
+      if (!f) continue;
+      const v = (/value="([^"]*)"/.exec(tag) || [])[1];
+      tr._vals[f] = (v === undefined) ? '' : v;
+      if (/\bchecked\b/.test(tag)) tr._checked[f] = true;
+    }
+    const sd = (/data-sd="([^"]*)"/.exec(chunk) || [])[1];
+    tr._sd = (sd === undefined || sd === '') ? null : Number(sd);
+    tr.getAttribute = (k) => (k === 'data-sd' ? (sd === undefined ? null : sd) : null);
+    out.push(tr);
+  });
+  return out;
+}
+function parseGroupBoxes() {
+  const html = String(store.get('groups').innerHTML || '');
+  const out = [];
+  html.split('<div class="group" data-idx=').slice(1).forEach((chunk) => {
+    const box = {
+      _vals: {},
+      querySelector(sel) {
+        const m = /\[data-g="(\w+)"\]/.exec(sel);
+        if (!m || !(m[1] in this._vals)) return null;
+        return { value: this._vals[m[1]] };
+      },
+    };
+    const re = /<input\b[^>]*>/g;
+    let tm;
+    while ((tm = re.exec(chunk))) {
+      const tag = tm[0];
+      const gkey = (/data-g="(\w+)"/.exec(tag) || [])[1];
+      if (!gkey) continue;
+      const v = (/value="([^"]*)"/.exec(tag) || [])[1];
+      box._vals[gkey] = (v === undefined) ? '' : v;
+    }
+    const ta = /<textarea data-g="data" rows="\d+">([\s\S]*?)<\/textarea>/.exec(chunk);
+    box._vals.data = ta
+      ? ta[1].replace(/&quot;/g, '"').replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+      : '';
+    out.push(box);
+  });
+  return out;
+}
+const realQS = document.querySelectorAll;
+document.querySelectorAll = (sel) => {
+  if (sel === '#calTable tbody tr[data-cal]') return parseCalRows();
+  if (sel === '#groups .group[data-idx]') return parseGroupBoxes();
+  return realQS(sel);
+};
+"""
+        probe = r"""
+;(async () => {
+  await new Promise((r) => setTimeout(r, 900));
+  // 顶层 `let DATA` 不挂在 vm context 上：以「已渲染的行数」为准（等价物，
+  // renderCal/renderGroups 画的正是 DATA）。
+  const countCal = () => ((String(store.get('calTable').innerHTML)
+    .match(/<tr data-cal="/g) || []).length);
+  const countGrp = () => ((String(store.get('groups').innerHTML)
+    .match(/<div class="group" data-idx=/g) || []).length);
+  const calBefore = countCal();
+  const grpBefore = countGrp();
+  if (calBefore !== 8 || grpBefore !== 5)
+    { console.log('FAIL shell not rendered: cal=' + calBefore +
+      ' groups=' + grpBefore); process.exit(1); }
+  context.addCal();
+  context.addCal();
+  if (countCal() !== calBefore + 2)
+    { console.log('FAIL addCal swallowed blank rows: ' + calBefore + ' -> ' +
+      countCal()); process.exit(1); }
+  const d1 = context.readData();
+  if (d1.calibration.length !== calBefore + 2)
+    { console.log('FAIL readData dropped blank cal rows: got ' +
+      d1.calibration.length); process.exit(1); }
+  if (!d1.calibration.slice(calBefore).every((p) => p.c === null &&
+      p.alpha === null))
+    { console.log('FAIL new cal rows are not blank placeholders'); process.exit(1); }
+  context.addGroup();
+  context.addGroup();
+  if (countGrp() !== grpBefore + 2)
+    { console.log('FAIL addGroup swallowed blank groups: ' + grpBefore + ' -> ' +
+      countGrp()); process.exit(1); }
+  const d2 = context.readData();
+  if (d2.groups.length !== grpBefore + 2)
+    { console.log('FAIL readData dropped blank groups: got ' +
+      d2.groups.length); process.exit(1); }
+  if (!d2.groups.slice(grpBefore).every((g) => g.label === '新组'))
+    { console.log('FAIL added group labels: ' +
+      JSON.stringify(d2.groups.slice(grpBefore).map((g) => g.label)));
+      process.exit(1); }
+  if (!d2.groups.slice(0, grpBefore).every((g) => g.label === ''))
+    { console.log('FAIL shell groups lost their blank labels'); process.exit(1); }
+  console.log('ADDROW_OK cal ' + calBefore + '->' + d1.calibration.length +
+    ' groups ' + grpBefore + '->' + d2.groups.length);
+  process.exit(0);
+})();
+"""
+        with open(script, 'w', encoding='utf-8') as fh:
+            fh.write(head + shim + probe)
+        r = subprocess.run([node, script, app_js, sf],
+                           capture_output=True, timeout=180)
+        out = ((r.stdout or b'') + (r.stderr or b'')).decode('utf-8', 'replace')
+        self.assertEqual(r.returncode, 0, '加行探针失败：\n%s' % out[-1500:])
+        self.assertIn('ADDROW_OK', out)
+
     def test_kernel_blank_warning_does_not_touch_sample_numbers(self):
-        """新增的「待输入」告警只在真没读数时出现，示例数据的告警数不变。"""
+        """「待输入」只在真没**填过数**时出现：示例数据的告警数一字不变。"""
         an = self.kin.analyze(self.kin.sample_data(), self._cfg())
         self.assertEqual(an['warnings'], [], '示例数据不该多出告警：%s'
                          % an['warnings'])
@@ -426,6 +730,62 @@ class KineticsDefaultsTests(unittest.TestCase):
                                                       'data': []}]},
                                          self._cfg())['warnings'][0][:3],
                          '待输入')
+        # 空壳（8 个空标定行 + 5 组空格）同样是「没填」：首条就是待输入，
+        # 且不为空壳组刷「有效数据点只有 0 个」这类噪声
+        shell = self.kin.analyze(self.kin.empty_data(), self._cfg())
+        self.assertEqual(shell['warnings'][0][:3], '待输入')
+        self.assertEqual(shell['groups'], [])
+        self.assertEqual([w for w in shell['warnings']
+                          if '有效数据点只有' in w or '检查 α−α∞' in w], [],
+                         '空壳刷了逐组噪声：%s' % shell['warnings'])
+        # 钉值：示例数据的 k₁ 与回归基准逐位一致（空壳改动不许碰）
+        by_label = {g['label']: g['k1'] for g in an['groups']}
+        for label, ref in BASELINE_K1.items():
+            self.assertAlmostEqual(by_label[label], ref, places=15)
+
+    def test_export_mixed_shell_and_partial_readings(self):
+        """空壳里填少量数：导出照常成功，空行不毁表格（列数、「—」补行）。
+
+        2026-11-29 修过「组间点数不等时末行写『—』」——空壳占位行
+        （[None, None]）混在中间也不许把那一逻辑撞坏：表 5 列数一致、
+        短组缺的行补「—」，空壳组根本不进表。
+        """
+        data = self.srv._normalize_data(None)          # 空壳（8 行标定、5 组空格）
+        data['temperature_c'] = 25.0
+        data['sucrose_stock'] = 0.05
+        data['alpha_inf_measured'] = -1.2
+        data['calibration'] = [
+            {'c': 0.01, 'alpha': 1.5, 'n': 1, 'sd': None},
+            {'c': None, 'alpha': None, 'n': 1, 'sd': None},   # 空壳行留在中间
+            {'c': 0.05, 'alpha': 6.8, 'n': 3, 'sd': 0.02},
+            {'c': 0.09, 'alpha': 12.1, 'n': 1, 'sd': None},
+        ]
+        g0, g1 = data['groups'][0], data['groups'][1]
+        g0['label'], g0['acid_nominal'] = 'A', 2.0
+        g0['data'] = [[60, 3.0], [120, 2.0], [180, 1.2]]
+        g1['label'], g1['acid_nominal'] = 'B', 4.0
+        g1['data'] = [[60, 3.1], [120, 1.0]]           # 比 A 少一个点 → 末行「—」
+        cfg = self._cfg(student_name='测', student_id='2', order_group='A')
+        self.assertFalse(self.srv._is_blank(data))
+        r = self.srv._export(cfg, data)
+        self.assertTrue(r['ok'])
+        self.assertTrue(os.path.isfile(r['path']))
+        # 生成的 docx 里：α–t 表按 A、B 两组列 4 列；B 组第 3 行是「—」
+        import zipfile
+        from xml.etree import ElementTree as ET
+        with zipfile.ZipFile(r['path']) as z:
+            doc = ET.fromstring(z.read('word/document.xml'))
+        W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+        tables = doc.findall('.//' + W + 'tbl')
+        self.assertTrue(tables, '报告里应有表格')
+        for tbl in tables:
+            widths = {len(tr.findall(W + 'tc')) for tr in tbl.findall(W + 'tr')}
+            self.assertEqual(len(widths), 1,
+                             '有表格列数错位：%s' % sorted(widths))
+        # 表 1 只示出填过数的标定行（空壳行不进表、也不毁「重复次数」列）
+        xml = ET.tostring(doc, encoding='unicode')
+        self.assertIn('A', xml)
+        self.assertIn('B', xml)
 
 
 if __name__ == '__main__':

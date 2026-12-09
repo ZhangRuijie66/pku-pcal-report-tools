@@ -214,10 +214,15 @@ def _config_from(payload=None):
 
 
 def _normalize_data(data):
-    """把界面传来的字符串/空值整理成计算内核能直接用的结构。"""
+    """把界面传来的字符串/空值整理成计算内核能直接用的结构。
+
+    空占位行**不丢**（照旧保留 c=None、读数 None 的行）：默认表格按
+    示例规模铺空行等着填，「添加一行」也靠这条不把它们压掉。
+    """
     if not isinstance(data, dict):
-        # 没有可整理的输入 → 空结构（键齐全、读数为空），不再回退示例数据：
-        # 打开网页就把 2025 年的示例读当成"当前数据"，导出报告会张冠李戴。
+        # 没有可整理的输入 → 空壳（键、行数、读数格数同示例，读数全空），
+        # 不再回退示例数据：打开网页就把 2025 年的示例读数当成"当前数据"，
+        # 导出报告会张冠李戴。
         return _normalize_data(adsorption.empty_data())
 
     def num(v, default=0.0):
@@ -227,14 +232,19 @@ def _normalize_data(data):
             return default
 
     def nums(values):
+        """读数数组：**空位保留成 None**（保住平行读数的列数与格子位置），
+        非数字折成 None。丢空位会让「默认铺的空行/没读满的行」在下一次
+        往返中被压扁，前端也就没法连续「添加一行」。
+        """
         out = []
         for v in values or []:
-            if v in (None, ''):
+            if v is None or v == '':
+                out.append(None)
                 continue
             try:
                 out.append(float(v))
             except (TypeError, ValueError):
-                pass
+                out.append(None)
         return out
 
     out = dict(data)
@@ -254,12 +264,16 @@ def _normalize_data(data):
     for key in ('bubble', 'plate'):
         rows = []
         for it in out.get(key) or []:
+            # 空占位行原样保留（c=None、读数全 None）：内核 analyze() 负责
+            # 跳过，报告/导出表不会出现空行；删掉就回到「加不了第二行」。
             if key == 'bubble':
-                rows.append({'c': num(it.get('c')), 'left': nums(it.get('left')),
+                rows.append({'c': num(it.get('c'), None),
+                             'left': nums(it.get('left')),
                              'right': nums(it.get('right')),
                              'fit': bool(it.get('fit'))})
             else:
-                rows.append({'c': num(it.get('c')), 'gamma': nums(it.get('gamma')),
+                rows.append({'c': num(it.get('c'), None),
+                             'gamma': nums(it.get('gamma')),
                              'fit': bool(it.get('fit'))})
         out[key] = rows
     return out

@@ -71,21 +71,85 @@ MU_B_SEGS = (' ', ('t', 'μ', ITALIC), ('t', '_{B}', {}))
 
 
 def _g4(v):
-    """表 1 的 4 位小数格：缺测（None / NaN）印 '—'，绝不印 'nan'。"""
-    if v is None or not np.isfinite(v):
-        return '—'
+    """表 1 的 4 位小数格：缺测（None / 空串 / 非数 / NaN）印 '—'，绝不印 'nan'。
+
+    正常链路里 ``normalize`` 已把 m 转成 float；这里再兜一层字符串
+    （该模块原始数据以字符串存读数保留有效位），防止绕过内核直接喂
+    未 normalize 的行时 np.isfinite(str) 抛 TypeError。
+    """
+    if v is None:
+        return DASH
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return DASH
+        try:
+            v = float(s)
+        except ValueError:
+            return s
+    try:
+        if not np.isfinite(v):
+            return DASH
+    except (TypeError, ValueError):
+        return DASH
     return '%.4f' % v
 
 
 def _num(v, nd):
-    """表格数值格：None / NaN 印 '—'。
+    """表格数值格：None / 非数 / NaN 印 '—'（字符串先转数值再判）。
 
     反磁性物质（χ_m < 0，如 K₄Fe(CN)₆）没有永久磁矩，μ/n 是 None；
     直接 '%.*f' % None 会抛 TypeError，所以每一处都要先判 None。
+    np.isfinite(str) 也会抛 TypeError，字符串读数一律先 float 化。
     """
-    if v is None or not np.isfinite(v):
-        return '—'
+    if v is None:
+        return DASH
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return DASH
+        try:
+            v = float(s)
+        except ValueError:
+            return DASH
+    try:
+        if not np.isfinite(v):
+            return DASH
+    except (TypeError, ValueError):
+        return DASH
     return '%.*f' % (nd, v)
+
+
+def _scaled(v, k10):
+    """先乘单位换算因子再格式化：缺值（None / 非有限）印 '—'。
+
+    表 3/表 4 把 χ 换算成 10⁸ / 10⁷ 口径，直接 ``None * 1e8`` 会抛
+    TypeError——「行填了数但标定链缺读数」时必须走这里留空。
+    """
+    if v is None:
+        return DASH
+    try:
+        if not np.isfinite(v):
+            return DASH
+    except (TypeError, ValueError):
+        return DASH
+    return _num(v * k10, 2)
+
+
+def _has_reading(r):
+    """这一行是否录过任何读数（m / B 至少一格非空；空串按未录对待）。"""
+    def filled(v):
+        return v is not None and str(v).strip() != ''
+    return any(filled(v) for v in (r.get('m') or [])) or \
+        any(filled(v) for v in (r.get('B') or []))
+
+
+def _report_rows(analysis):
+    """进报告表 1/表 2 的行：讲义行（有名有姓，哪怕全空）全保留；
+    界面上「+ 添加一行」追加、还没命名的空行不进报告——否则会留下
+    一格空组别的全 '—' 行，白占一行还干扰表序号的观感。"""
+    return [r for r in analysis['rows'] if str(r.get('name') or '')
+            or _has_reading(r)]
 
 
 # ---------------------------------------------------------------- 主流程
@@ -230,13 +294,15 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             s += '（%d）' % r['run']
         return s
 
-    rb.para(['室温 %.1f ℃（%.2f K）。按讲义表 1 的组别，在 0 A、3 A、4 A 及'
+    rb.para(['室温 %s（%s）。按讲义表 1 的组别，在 0 A、3 A、4 A 及'
              '回程 4 A、3 A、0 A 下分别记录磁场强度与称量值；计算只取上行支的'
              '3.00 A 与 4.00 A（下行支受磁滞影响，见 4.2 节）。'
-             % (T_C, T_K)])
+             % (_num(T_C, 1) + ' ℃' if T_C is not None else '—',
+                _num(T_K, 2) + ' K' if T_K is not None else '—')])
 
     headers = ['组别', '0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓']
-    rows = [[_label(r)] + [_g4(v) for v in r['m']] for r in analysis['rows']]
+    rows = [[_label(r)] + [_g4(v) for v in (list(r['m']) + [None] * 6)[:6]]
+            for r in _report_rows(analysis)]
     rb.caption('表1  各样品磁天平测量原始数据（m / g）')
     rb.table(headers, rows, widths_cm=[3.8, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0])
     rb.para(['注：上行支为 0 A → 3 A → 4 A，下行支为 4.5 A 停留后 4 A → 3 A → 0 A。'
@@ -252,8 +318,9 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
              '；质量变化 ', ('m', r"\Delta m_{I} = m_{I} - m_{0}"),
              '（', ('t', 'I', ITALIC), ' = 3.00、4.00 A，取上行支）。'])
     headers2 = ['组别', 'm′ / g', 'Δm(3.00 A) / g', 'Δm(4.00 A) / g']
-    rows2 = [[_label(r), _g4(r['m_net']), _g4(r['delta'].get(3.0)),
-              _g4(r['delta'].get(4.0))] for r in analysis['rows']]
+    rows2 = [[_label(r), _g4(r['m_net']), _num((r.get('delta') or {}).get(3.0), 4),
+              _num((r.get('delta') or {}).get(4.0), 4)]
+             for r in _report_rows(analysis)]
     rb.caption('表2  各样品在不同条件下的 m′ 与 Δm')
     rb.table(headers2, rows2, widths_cm=[5.0, 3.6, 3.7, 3.7])
     log('表2 已生成')
@@ -283,10 +350,10 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
                 continue
             rows3.append([
                 name, '%g cm' % h,
-                _num(a['chi_m'][3.0] * 1e8, 2),
-                _num(a['chi_m'][4.0] * 1e8, 2),
-                _num(a['mu'][3.0], 2),
-                _num(a['n'][3.0], 1),
+                _scaled((a['chi_m'] or {}).get(3.0), 1e8),
+                _scaled((a['chi_m'] or {}).get(4.0), 1e8),
+                _num((a['mu'] or {}).get(3.0), 2),
+                _num((a['n'] or {}).get(3.0), 1),
             ])
     rb.caption('表3  已知样品的摩尔磁化率（单位 10^{−8} m^{3}·mol^{−1}）')
     rb.table(headers3, rows3, widths_cm=[3.2, 1.8, 3.2, 3.2, 2.3, 2.3])
@@ -299,9 +366,9 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             continue
         rows4.append([
             '%g cm' % h,
-            _num(a['chi_mass'][3.0] * 1e7, 2),
+            _scaled((a['chi_mass'] or {}).get(3.0), 1e7),
             ('%.2f%%' % (a['rsd'][3.0] * 100)) if a['rsd'][3.0] is not None else '—',
-            _num(a['chi_mass'][4.0] * 1e7, 2),
+            _scaled((a['chi_mass'] or {}).get(4.0), 1e7),
             ('%.2f%%' % (a['rsd'][4.0] * 100)) if a['rsd'][4.0] is not None else '—',
         ])
     rb.caption('表4  未知样的比磁化率（两次平行平均；单位 10^{−7} m^{3}·kg^{−1}）')

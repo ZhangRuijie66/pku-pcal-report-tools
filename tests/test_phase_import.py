@@ -60,8 +60,8 @@ class TableParseTests(unittest.TestCase):
         self.assertEqual(len(r['curve']), 8)
         self.assertEqual(r['boiling'], [])
         # m₁ = 乙醇、m₂ = 环己烷；文件里没有折射率列。
-        self.assertEqual(r['curve'][0], {'m1': 0.7664, 'm2': 6.1514, 'n': None})
-        self.assertEqual(r['curve'][-1], {'m1': 6.2341, 'm2': 0.7683, 'n': None})
+        self.assertEqual(r['curve'][0], {'m1': 0.7664, 'm2': 6.1514, 'n': []})
+        self.assertEqual(r['curve'][-1], {'m1': 6.2341, 'm2': 0.7683, 'n': []})
         self.assertEqual(r['pure'], {})
         self.assertEqual(r['blocks'][0]['header_row'], 1)
         self.assertEqual(r['blocks'][0]['columns'],
@@ -76,8 +76,8 @@ class TableParseTests(unittest.TestCase):
         ])
         r = self.ti.parse_bytes(raw, '模糊表头.xlsx')
         self.assertEqual(r['curve'], [
-            {'m1': 1.2, 'm2': 5.9, 'n': 1.4001},
-            {'m1': 2.3, 'm2': 4.8, 'n': 1.3902},
+            {'m1': 1.2, 'm2': 5.9, 'n': [1.4001]},
+            {'m1': 2.3, 'm2': 4.8, 'n': [1.3902]},
         ])
 
     def test_english_headers(self):
@@ -86,7 +86,22 @@ class TableParseTests(unittest.TestCase):
             [1, 1.5, 5.5, 1.3988],
         ])
         r = self.ti.parse_bytes(raw, 'english.xlsx')
-        self.assertEqual(r['curve'], [{'m1': 1.5, 'm2': 5.5, 'n': 1.3988}])
+        self.assertEqual(r['curve'], [{'m1': 1.5, 'm2': 5.5, 'n': [1.3988]}])
+
+    def test_curve_parallel_readings_kept(self):
+        """标准曲线一列一个读数：原样保留，不预先平均（默认读三次）。"""
+        raw = _xlsx_bytes([
+            ['瓶号', '乙醇质量/g', '环己烷质量/g',
+             '折射率 1', '折射率 2', '折射率 3'],
+            [1, 1.2, 5.9, 1.4001, 1.4003, 1.3999],
+            [2, 2.3, 4.8, 1.3902, 1.3905, ''],
+        ])
+        r = self.ti.parse_bytes(raw, '三次读数.xlsx')
+        self.assertEqual(r['curve'], [
+            {'m1': 1.2, 'm2': 5.9, 'n': [1.4001, 1.4003, 1.3999]},
+            {'m1': 2.3, 'm2': 4.8, 'n': [1.3902, 1.3905]},
+        ])
+        self.assertTrue(any('平行读数' in w for w in r['warnings']), r['warnings'])
 
     def test_two_level_header(self):
         raw = _xlsx_bytes([
@@ -97,7 +112,7 @@ class TableParseTests(unittest.TestCase):
         ])
         r = self.ti.parse_bytes(raw, '两行表头.xlsx')
         self.assertEqual(len(r['curve']), 2)
-        self.assertEqual(r['curve'][0], {'m1': 1.2, 'm2': 5.9, 'n': 1.4001})
+        self.assertEqual(r['curve'][0], {'m1': 1.2, 'm2': 5.9, 'n': [1.4001]})
 
     def test_boiling_parallel_readings(self):
         raw = _xlsx_bytes([
@@ -124,7 +139,7 @@ class TableParseTests(unittest.TestCase):
             [0, 7.0, 1.3565],      # 纯乙醇
         ])
         r = self.ti.parse_bytes(raw, '含纯组分.xlsx')
-        self.assertEqual(r['curve'], [{'m1': 0.7664, 'm2': 6.1514, 'n': 1.4113}])
+        self.assertEqual(r['curve'], [{'m1': 0.7664, 'm2': 6.1514, 'n': [1.4113]}])
         self.assertEqual(r['pure'], {'n_cyclohexane': 1.4203,
                                      'n_ethanol': 1.3565})
 
@@ -147,7 +162,7 @@ class TableParseTests(unittest.TestCase):
             with open(path, 'wb') as fh:
                 fh.write(text.encode('gbk'))
             r = self.ti.parse_file(path)
-        self.assertEqual(r['curve'], [{'m1': 0.7664, 'm2': 6.1514, 'n': 1.4021}])
+        self.assertEqual(r['curve'], [{'m1': 0.7664, 'm2': 6.1514, 'n': [1.4021]}])
 
     def test_unknown_headers_raise_with_hint(self):
         raw = _xlsx_bytes([['foo', 'bar'], [1, 2], [3, 4]])

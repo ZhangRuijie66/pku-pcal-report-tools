@@ -179,9 +179,14 @@ def _num(v, default=None):
 def _normalize_data(data):
     """把磁盘/前端来的数据规整成内核需要的形状。
 
-    非 dict（文件读不出来、body 里没带 data、半截 JSON）→ **空结构**，
-    不再是示例数据：内置示例是「2025 年别人的读数」，悄悄当成用户的
-    数据来算，报告里的数字就全是假的。
+    非 dict（文件读不出来、body 里没带 data、半截 JSON）→ **空壳结构**
+    （与示例同行列规模、读数全 None），不再是示例数据：内置示例是
+    「2025 年别人的读数」，悄悄当成用户的数据来算，报告里的数字就全是假的。
+
+    ⚠ 空行/空组**一律保留**：打开界面默认按示例规模铺空行等着填，
+    「+ 添加一行/一组」也靠这条不丢行——一旦过滤掉空位，下一次读取就会
+    把刚加的空行吞掉（用户长期要求，2026-11-29 定下的口径）。
+    读数是否为空由内核按「填过数的行」判断（kinetics.cal_row_filled 等）。
     """
     if not isinstance(data, dict):
         data = {}
@@ -190,28 +195,24 @@ def _normalize_data(data):
         out = []
         for p in vals or []:
             if isinstance(p, (list, tuple)) and len(p) >= 2:
-                t, a = _num(p[0]), _num(p[1])
-                if t is not None and a is not None:
-                    out.append([t, a])
+                # 空位（None）原样保留：前端才知道这一组铺了几行空格
+                out.append([_num(p[0]), _num(p[1])])
         return out
 
-    # 先铺一份空结构的键，再用传入值覆盖 —— 保证任何来源的数据键都齐全，
+    # 先铺一份空壳结构的键，再用传入值覆盖 —— 保证任何来源的数据键都齐全，
     # 「空」只有一种写法（kinetics.empty_data），不会出现有的键有、有的没有。
     out = dict(kinetics.empty_data())
     out.update(data)
     for key in ('temperature_c', 'sucrose_stock', 'alpha_inf_measured'):
         if key in out:
             v = _num(out[key])
-            if v is not None:
-                out[key] = v
+            out[key] = v
     cal = []
     for p in out.get('calibration') or []:
-        c, a = _num(p.get('c')), _num(p.get('alpha'))
-        if c is None or a is None:
-            continue
+        # 空行也保留：c / alpha 允许为 None（待填的占位行）
+        item = {'c': _num(p.get('c')), 'alpha': _num(p.get('alpha'))}
         # n / sd 必须保留：报告表 1 要示出重复次数（用户 2026-11-10 要求），
         # 在前端与后端之间来回传时若被过滤掉，界面上的次数就静默回 1。
-        item = {'c': c, 'alpha': a}
         n = _num(p.get('n'))
         item['n'] = int(n) if (n is not None and n >= 1) else 1
         sd = _num(p.get('sd'))
@@ -222,11 +223,10 @@ def _normalize_data(data):
                                   if str(i).strip() != '']
     groups = []
     for g in out.get('groups') or []:
-        label = str(g.get('label') or '').strip()
-        if not label:
-            continue
+        # 没编号的组同样保留（label 为空串）：那是界面上等着填的空壳行；
+        # 内核按「填没填」决定它是否参与计算，这里丢了加行就会被吞。
         groups.append({
-            'label': label,
+            'label': str(g.get('label') or '').strip(),
             'acid_nominal': _num(g.get('acid_nominal')),
             'acid_true': _num(g.get('acid_true')),
             'alpha_inf': _num(g.get('alpha_inf')),
@@ -239,11 +239,12 @@ def _normalize_data(data):
 
 
 def _current_data():
-    """当前数据：内存 STATE ＞ 已保存的 data/*.json ＞ **空结构**。
+    """当前数据：内存 STATE ＞ 已保存的 data/*.json ＞ **示例同规模空壳**。
 
     ⚠ 最后一级以前是 ``kinetics.sample_data()``：没有存档时一打开网页就看到
     2025 年的 5 组示例读数，表格、图、报告里全是别人的数字，而界面上没有任何
-    地方说明这一点。现在默认是空的（键齐全、读数为空），示例数据只能通过
+    地方说明这一点。现在是 ``kinetics.empty_data()`` 的空壳——行数照示例铺
+    （5 组 × 15~18 个空格、8 行标定）但读数一律留空，示例数据只能通过
     「载入示例数据」（GET /api/sample）或导入/手输进来。
     """
     if STATE.get('data') is not None:
@@ -257,15 +258,19 @@ def _current_data():
 
 
 def _is_blank(data):
-    """一份数据里是否一条读数都没有（标定点与动力学数据点都为空）。
+    """一份数据里是否一条**填过数**的读数都没有。
+
+    ⚠ 判据是「填没填」，不是「有没有行」：默认打开时表格按示例规模铺
+    空壳行（标定 8 行、每组十几个 [None, None]），那些行全是 None。
+    按行数判断会把空壳当成有数据，放行一份满屏「—」的假报告导出。
 
     非 dict（请求体里 data 写成列表/字符串等）也算「没有读数」——
-    后面 `_normalize_data` 会把它规整成空结构，这里不能先 .get 抛 AttributeError。
+    后面 `_normalize_data` 会把它规整成空壳，这里不能先 .get 抛 AttributeError。
     """
     d = data if isinstance(data, dict) else {}
-    if d.get('calibration'):
+    if any(kinetics.cal_row_filled(p) for p in (d.get('calibration') or [])):
         return False
-    return not any((g.get('data') or []) for g in (d.get('groups') or []))
+    return not any(kinetics.group_filled(g) for g in (d.get('groups') or []))
 
 
 def _analysis(cfg, data=None, force=False):

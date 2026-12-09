@@ -46,7 +46,13 @@ class PhaseDefaultsTests(unittest.TestCase):
         cls._mods_before = set(sys.modules)
         cls.srv = load_module('双液系工具', 'server')
         cls.tmp = tempfile.TemporaryDirectory()
-        cls._data_file_saved = cls.srv.DATA_FILE
+        # ⚠ DATA_FILE / SETTINGS_FILE / OUT_DIR 三个都要挪进临时目录：
+        # 漏掉 SETTINGS_FILE，/api/settings 与导出用例就会写进用户机器上真实的
+        # settings.json（姓名/学号/读数次数被测试值覆盖）。
+        cls._saved = {k: getattr(cls.srv, k)
+                      for k in ('DATA_FILE', 'SETTINGS_FILE', 'OUT_DIR')}
+        cls.srv.SETTINGS_FILE = os.path.join(cls.tmp.name, 'settings.json')
+        cls.srv.OUT_DIR = os.path.join(cls.tmp.name, '实验报告输出')
         cls.httpd = ThreadingHTTPServer(('127.0.0.1', 0), cls.srv.Handler)
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever,
@@ -57,8 +63,9 @@ class PhaseDefaultsTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.thread.join(timeout=10)
-        cls.srv.DATA_FILE = cls._data_file_saved
-        _reset_state(cls.srv)
+        for key, value in cls._saved.items():
+            setattr(cls.srv, key, value)
+        cls.srv.STATE.update(analysis=None, config=None, data=None, key=None)
         cls.tmp.cleanup()
         for name in [m for m in sys.modules
                      if m not in cls._mods_before
@@ -90,23 +97,37 @@ class PhaseDefaultsTests(unittest.TestCase):
 
     # ------------------------------------------------------------ (a) 默认空
     def test_state_without_saved_file_has_no_sample_data(self):
+        """默认是「和示例同样行列规模、但一格读数都没有」的空表。
+
+        2026-12 口径：行数照示例铺（7 个滴瓶 + 16 组沸点、气/液各 2 个读数格），
+        方便直接照着填；读数必须全是 None，绝不能带 2025 年的数值。
+        """
         status, s = self._json('GET', '/api/state')
         self.assertEqual(status, 200)
         self.assertTrue(s['ok'])
         d = s['data']
-        # 空数据形状与 normalize 输出同键：数组为空、标量为 None。
+        # 空数据形状与 normalize 输出同键：标量为 None、行数为示例规模。
         for key in ('note', 'n_cyclohexane', 'n_ethanol',
                     'curve_exclude', 'curve', 'boiling'):
             self.assertIn(key, d)
-        self.assertEqual(d['curve'], [])
+        self.assertEqual(len(d['curve']), 7)
+        self.assertTrue(all(b['m1'] is None and b['m2'] is None
+                            and all(v is None for v in b['n']) and b['n']
+                            for b in d['curve']), d['curve'])
+        self.assertEqual(len(d['boiling']), 16)
+        self.assertTrue(all(b['T_c'] is None
+                            and all(v is None for v in b['n_g']) and b['n_g']
+                            and all(v is None for v in b['n_l']) and b['n_l']
+                            for b in d['boiling']), d['boiling'])
         self.assertEqual(d['curve_exclude'], [])
-        self.assertEqual(d['boiling'], [])
         self.assertIsNone(d['n_cyclohexane'])
         self.assertIsNone(d['n_ethanol'])
         # 拟合退化为 None，恒沸点定位失败但给出原因，警告提示待输入。
         self.assertIsNone(s['curve']['fit'])
         self.assertFalse(s['azeotrope']['ok'])
         self.assertTrue(any('工作曲线' in w for w in s['warnings']), s['warnings'])
+        # 空表不许制造「16 组无法反推」这类噪声警告。
+        self.assertFalse(any('无法反推' in w for w in s['warnings']), s['warnings'])
         # 整个响应里不许出现示例数据的特征值。
         text = json.dumps(s, ensure_ascii=False)
         for marker in SAMPLE_MARKERS:
@@ -117,8 +138,12 @@ class PhaseDefaultsTests(unittest.TestCase):
         d = self.srv._normalize_data(None)
         self.assertEqual(set(d.keys()),
                          set(self.srv.phase.sample_data().keys()))
-        self.assertEqual(d['curve'], [])
-        self.assertEqual(d['boiling'], [])
+        # 行/列规模与示例一致，内容全空（空位保留成 None，前端据此铺格子）
+        self.assertEqual(len(d['curve']), 7)
+        self.assertEqual(len(d['boiling']), 16)
+        self.assertTrue(all(b['n'] == [None] * 3 for b in d['curve']), d['curve'])
+        self.assertTrue(all(b['n_g'] == [None, None] and b['n_l'] == [None, None]
+                            for b in d['boiling']), d['boiling'])
 
     # ------------------------------------------------------------ (b) 空数据不崩
     def test_calc_with_empty_data_warns_but_survives(self):

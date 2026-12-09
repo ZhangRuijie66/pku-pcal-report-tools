@@ -291,9 +291,40 @@ def _pad(seq, n=6):
 
 
 def default_rows():
-    """11 组空白记录（与讲义的测量组别一致）。"""
-    return [{'name': n, 'height_cm': h, 'run': r,
+    """11 组空白记录（与讲义的测量组别、``sample_data()`` 的行列一致）。
+
+    高度一律过一遍 ``_f``：与 ``normalize`` 之后的类型保持同一口径
+    （数值 5.0 / 6.0，空管为 None），每行 6 个 m 与 6 个 B 的空位留 None。
+    """
+    return [{'name': n, 'height_cm': _f(h), 'run': r,
              'm': [None] * 6, 'B': [None] * 6} for n, h, r in ROW_SPECS]
+
+
+def skeleton(template=None):
+    """把一份数据换成同形状的「空壳」：行数、每行格子数保持不变，
+    所有数值与文字置空（数值→None、字符串→''，列表等长保留）。
+
+    与双液系工具同一口径：默认表格照 2025 年示例的**行列规模**铺空行，
+    **不预填任何读数**——要演示/自检请走「载入示例数据」（/api/sample）。
+    数值→None、字符串→''（本模块 m/B 以字符串存读数保留有效位，
+    空壳里就是空串；``normalize`` 会把空位统一成 None，等长补齐 6 格）。
+    """
+    src = template if template is not None else sample_data()
+
+    def blank(v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return None
+        if isinstance(v, str):
+            return ''
+        if isinstance(v, dict):
+            return {key: blank(x) for key, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [blank(x) for x in v]
+        return v
+
+    return blank(src)
 
 
 def normalize(data):
@@ -562,7 +593,13 @@ def sample_data():
 
 
 def empty_data():
-    """空数据形状：11 组全空，打开网页就是可填的表格。"""
+    """空数据形状：11 组全空，打开网页就是可填的表格。
+
+    行数与每组格子数与 ``sample_data()`` 完全一致（ROW_SPECS 就是示例的
+    组别清单，二者由同一条回归测试互相核对）；读数一律留空——
+    **默认不载入 2025 年示例读数**，示例只走「载入示例数据」（/api/sample）。
+    自定义空行可经界面「+ 添加一行」追加，``normalize`` 不丢这类空行。
+    """
     return {'temperature_C': None, 'rows': default_rows(),
             'tube': {}, 'mohr_salt': {}}
 

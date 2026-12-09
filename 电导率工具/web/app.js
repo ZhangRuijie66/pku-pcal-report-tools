@@ -77,11 +77,17 @@ function readData() {
     if (el) d[k] = el.value;
   });
   d.solutions = {};
+  // 行数**从表格读**（不再写死 5 行）；空行原样保留——readData 一旦过滤
+  // 空行，刚点的「加一行」就会在下次读取时凭空消失（全套件同一教训）。
   SOLUTIONS.forEach(([key]) => {
     const conc = [], kappa = [];
-    for (let i = 0; i < 5; i++) {
-      conc.push($(`cell_${key}_c_${i}`).value);
-      kappa.push($(`cell_${key}_k_${i}`).value);
+    const tbody = document.querySelector('#sol_' + key + ' tbody');
+    if (tbody) {
+      tbody.querySelectorAll('tr').forEach((tr) => {
+        const ci = tr.querySelector('input.solk-c');
+        const ki = tr.querySelector('input.solk-k');
+        if (ci && ki) { conc.push(ci.value); kappa.push(ki.value); }
+      });
     }
     d.solutions[key] = { conc, kappa };
   });
@@ -89,24 +95,53 @@ function readData() {
 }
 
 /* ---------------------------------------------------------------- 渲染 */
+function solRowHtml(key, i, c, k) {
+  /* 一格一行读数；null/undefined（服务端空壳给 null）显示为空串。 */
+  return '<tr><td>' + (i + 1) + '</td>' +
+    '<td><input class="solk-c" id="cell_' + key + '_c_' + i + '" value="' +
+    esc(c == null ? '' : c) + '"></td>' +
+    '<td><input class="solk-k" id="cell_' + key + '_k_' + i + '" value="' +
+    esc(k == null ? '' : k) + '"></td></tr>';
+}
+
 function renderSolTables(data) {
   const box = $('solTables');
   const sols = (data && data.solutions) || {};
   let html = '';
   SOLUTIONS.forEach(([key, label]) => {
-    const sol = sols[key] || { conc: [], kappa: [] };
-    html += '<div class="field"><label><b>' + label + '</b></label>' +
-      '<table><tr><th>瓶号</th><th>浓度 / (mol·m⁻³)</th><th>κ 测量 / (S·m⁻¹)</th></tr>';
-    for (let i = 0; i < 5; i++) {
-      html += '<tr><td>' + (i + 1) + '</td>' +
-        '<td><input id="cell_' + key + '_c_' + i + '" value="' +
-        esc(sol.conc[i] != null ? sol.conc[i] : '') + '"></td>' +
-        '<td><input id="cell_' + key + '_k_' + i + '" value="' +
-        esc(sol.kappa[i] != null ? sol.kappa[i] : '') + '"></td></tr>';
+    const sol = sols[key] || {};
+    const conc = sol.conc || [], kappa = sol.kappa || [];
+    // 行数 = 已保存数据的行数（空壳时即示例的行数）；一行都没有时至少铺 1 行空行
+    const n = Math.max(conc.length, kappa.length, 1);
+    html += '<div class="field"><label><b>' + label + '</b>' +
+      '<button type="button" class="btn" style="margin-left:8px;padding:2px 10px;font-size:12px" id="add_' + key + '">＋ 加一行</button>' +
+      '</label>' +
+      '<table id="sol_' + key + '"><thead><tr><th>瓶号</th>' +
+      '<th>浓度 / (mol·m⁻³)</th><th>κ 测量 / (S·m⁻¹)</th></tr></thead><tbody>';
+    for (let i = 0; i < n; i++) {
+      html += solRowHtml(key, i, conc[i], kappa[i]);
     }
-    html += '</table></div>';
+    html += '</tbody></table></div>';
   });
   box.innerHTML = html;
+  // 加行入口：**先补一行再重渲染**，行数取自当前 DOM/readData，
+  // 与「表里是否已有空行」无关——已有空行也必须还能继续加（长期要求 1）。
+  SOLUTIONS.forEach(([key]) => {
+    const btn = $('add_' + key);
+    if (btn) btn.onclick = () => addSolRow(key);
+  });
+}
+
+function addSolRow(key) {
+  const d = readData();                       // 保留空行的完整当前值
+  const sol = d.solutions[key] || { conc: [], kappa: [] };
+  sol.conc.push('');
+  sol.kappa.push('');
+  d.solutions[key] = sol;
+  renderSolTables(d);
+  const el = $('cell_' + key + '_c_' + (sol.conc.length - 1));
+  if (el) el.focus();
+  if (window.PcalDraft) PcalDraft.save();
 }
 
 function renderKpi(s) {

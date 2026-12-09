@@ -40,14 +40,23 @@ def self_test():
         print('提示：个人档案里还没填 %s，自检报告的封面会是空的。'
               % '、'.join(_missing))
     from pcal.analysis import Analysis, default_config
+    from pcal import conduct as _conduct
     from pcal import report as rpt
     from pcal.server import TEMPLATE, OUT_DIR
 
     cfg = default_config()
     cfg.update(student_name=_who["student_name"], student_id=_who["student_id"], group=_who["group"], group_no=_who["group_no"],
                date='2026/10/16', room_temp=21.3, pressure=102.2)
-    an = Analysis(cfg).run()
-    print('数据文件：', an.data_path)
+    an = Analysis(cfg)
+    # 自检回归钉在 **2025 示例数据** 上：Λm∞ 与 K° 的基准值全靠 sample_data()。
+    # 2026-12 起「无已保存数据」落盘的是 empty_data() 空壳（读数留空），
+    # 若这里还走 Analysis(cfg).run() 从磁盘读，干净机器上自检会拿空壳
+    # 算出一排 NaN（或误读用户真实数据）。显式注入，不读盘也不写盘。
+    an.data = _conduct.sample_data()
+    an.data_dir = '(内置示例数据——自检专用)'
+    an.data_path = None
+    an.compute()
+    print('数据文件：', an.data_dir)
     if an.warnings:
         for w in an.warnings:
             print('  ⚠', w)

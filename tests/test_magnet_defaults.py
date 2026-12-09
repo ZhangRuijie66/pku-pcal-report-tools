@@ -9,12 +9,16 @@
 400 友好错误。
 
 用例：
-  (a) 无保存文件时 /api/state 的 data 不含示例特征值，警告有「待输入」；
+  (a) 无保存文件时 /api/state 的 data 不含示例特征值，**行壳与示例同行列规模**
+      （11 组 × m[6]/B[6]）、读数一律为空，警告有「待输入」；
   (b) 空数据下 /api/calc 不崩（内核 None 容忍）、/api/preview 出占位 PNG；
   (c) 存在已保存 json 时仍优先加载它；
   (d) /api/sample 仍返回示例数据（POST，不落盘）；
   (e) 空数据 /api/export 与 /api/export_data → 400 + 友好错误；
-  (f) 空数据的 /api/state 喂给前端冒烟脚本，boot 正常。
+  (f) 空数据的 /api/state 喂给前端冒烟脚本，boot 正常；
+  (g) 「+ 添加一行」追加的**空行不被丢弃**：normalize /api/calc 回包行数保持，
+      m/B 空位保留 None、字符串读数不被折成 float（不丢末尾 0）；
+  (h) 半填数据（有行缺标定链读数）过报告不崩，表 3/表 4 留 '—'。
 
 回归基准 `磁化率工具/run.py --test` 直接调 sample_data，不走服务器回退。
 """
@@ -121,6 +125,20 @@ class MagnetDefaultDataTests(unittest.TestCase):
         self.assertEqual(s['data']['mohr_salt'], {})
         self.assertEqual(s['samples'], {})
         self.assertTrue(any('尚未录入' in w for w in s['warnings']), s['warnings'])
+        # 默认不是「0 行」：打开就是与示例同行列规模的空壳（2 长期要求）
+        rows = s['data']['rows']
+        sample_rows = self.mag.sample_data()['rows']
+        self.assertEqual(len(rows), len(sample_rows),
+                         '默认空壳行数应与示例一致（11 组）')
+        self.assertEqual([(r['name'], r['height_cm'], r['run']) for r in rows],
+                         [(r['name'], r['height_cm'], r['run'])
+                          for r in sample_rows],
+                         '默认空壳的组别应与示例逐行一致')
+        for r in rows:
+            self.assertEqual(len(r['m']), 6, '每行应有 6 个 m 空位')
+            self.assertEqual(len(r['B']), 6, '每行应有 6 个 B 空位')
+            self.assertTrue(all(v is None or v == '' for v in r['m'] + r['B']),
+                            '空壳不许带任何读数：%r' % r)
 
     def test_empty_and_sample_shapes(self):
         empty = self.mag.empty_data()
@@ -134,6 +152,37 @@ class MagnetDefaultDataTests(unittest.TestCase):
         # 任一称量行有数字就不算空
         self.assertFalse(self.mag.is_empty_data(
             {'temperature_C': None, 'tube': {'m_zero': 8.0, 'm_field': 8.1}}))
+        # skeleton：与模板同行列规模、数值/字符串全清空
+        sk = self.mag.skeleton()
+        self.assertEqual(len(sk['rows']), len(self.mag.sample_data()['rows']))
+        for r in sk['rows']:
+            self.assertEqual(r['name'], '')
+            self.assertIsNone(r['height_cm'])
+            self.assertEqual([len(r['m']), len(r['B'])], [6, 6])
+            # 数值→None、字符串→''：m/B 在原始数据里是字符串，空化成 ''
+            self.assertTrue(all(v is None or v == '' for v in r['m'] + r['B']))
+
+    def test_normalize_keeps_blank_rows_and_slots(self):
+        """(g) 前端「+ 添加一行」追加的空行不许被 normalize 吞掉。
+
+        典型病因：normalize/readData 把空行过滤掉，刚点的「添加一行」
+        下次读取就消失。这里从内核侧锁死：空行保留、m/B 补齐 6 位、
+        空位是 None；字符串读数原样保留（有效位/末尾 0 不许在回包里丢）。
+        """
+        data = self.mag.empty_data()
+        for _ in range(2):                      # 连点两次「添加一行」
+            data['rows'].append({'name': '', 'height_cm': None, 'run': 1,
+                                 'm': [None] * 6, 'B': [None] * 6})
+        norm = self.mag.normalize(data)
+        self.assertEqual(len(norm['rows']), 13, '空行被 normalize 丢了')
+        for r in norm['rows']:
+            self.assertEqual(len(r['m']), 6)
+            self.assertEqual(len(r['B']), 6)
+        # 空壳过计算不崩、结论仍是「没有数据」
+        self.assertTrue(self.mag.is_empty_data(norm))
+        res = self.mag.process_all(norm)
+        self.assertEqual(res['samples'], {})
+        self.assertEqual(res['by_sample'], {})
 
     def test_kernel_tolerates_missing_readings(self):
         # 空数据过内核不抛异常，派生量全 None；缺除数也不 ZeroDivisionError
@@ -157,6 +206,110 @@ class MagnetDefaultDataTests(unittest.TestCase):
         self.assertTrue(s['ok'])
         self.assertEqual(s['samples'], {})
         self.assertTrue(any('尚未录入' in w for w in s['warnings']), s['warnings'])
+
+    def test_calc_echoes_added_blank_rows_and_raw_strings(self):
+        """(g) 服务端：/api/calc 的回包不丢追加的空行；m 字符串原样回显。
+
+        前端打字期间 state.data 就是这个回包——空行若被丢，下一次重绘
+        刚加的「+ 添加一行」就没了；若字符串被折成 float，8.3660 会掉成
+        8.366（本模块 m/B 用字符串存读数就是为了保有效位）。
+        """
+        rows = self.mag.empty_data()['rows']
+        rows[0]['m'][0] = '8.3660'              # 字符串读数（含末尾 0）
+        rows[0]['m'][1] = ''                    # 空串格子
+        for _ in range(2):                      # 连点两次「添加一行」
+            rows.append({'name': '', 'height_cm': None, 'run': 1,
+                         'm': [None] * 6, 'B': [None] * 6})
+        data = {'temperature_C': '21.5', 'rows': rows,
+                'tube': {}, 'mohr_salt': {}}
+        code, s = self.post_json('/api/calc', {'config': {}, 'data': data})
+        self.assertEqual(code, 200)
+        self.assertTrue(s['ok'])
+        echo = s['data']['rows']
+        self.assertEqual(len(echo), 13, '回包丢了空行（下次重绘就少行）')
+        self.assertEqual(echo[0]['m'][0], '8.3660',
+                         '字符串读数被换算丢了有效位：%r' % echo[0]['m'][0])
+        self.assertIn(echo[0]['m'][1], (None, ''))
+        self.assertTrue(all(len(r['m']) == 6 for r in echo))
+
+    def test_export_import_with_blank_rows_lossless(self):
+        """(§27) 加过空行的数据「导出→回读」仍逐字段无损。
+
+        表 1 里没有名字的占位行回读时不入库，但 ``_merge_rows`` 会从
+        base（当前界面数据）原样并回来——空行不能因此被吞，
+        已填读数/自定义样品必须逐位回到原位置。
+        """
+        import base64
+        from unittest import mock
+        data = self.mag.empty_data()
+        data['temperature_C'] = 21.5
+        data['rows'][0]['m'][0], data['rows'][0]['m'][1] = '8.3660', '8.3654'
+        data['rows'][1]['m'][0], data['rows'][1]['m'][1] = '10.4654', '10.4905'
+        data['rows'][3]['m'][0], data['rows'][3]['m'][1] = '10.8382', '10.8430'
+        data['rows'].append({'name': '自定义样', 'height_cm': 5, 'run': 1,
+                             'm': ['9.1234', '9.2345'] + [None] * 4,
+                             'B': [None] * 6})
+        data['rows'].append({'name': '', 'height_cm': None, 'run': 1,
+                             'm': [None] * 6, 'B': [None] * 6})
+        data['rows'].append({'name': '', 'height_cm': None, 'run': 1,
+                             'm': [None] * 6, 'B': [None] * 6})
+        cfg = dict(self.server.default_config(), data_dir=self.tmp.name)
+        with mock.patch.object(self.server, 'OUT_DIR', self.tmp.name):
+            r = self.server._export_data(cfg, data, 'xlsx')
+            self.assertTrue(r['ok'])
+            raw = Path(r['path']).read_bytes()
+            res = self.server._import_table(
+                {'b64': base64.b64encode(raw).decode('ascii'),
+                 'name': Path(r['path']).name, 'data': data, 'config': cfg},
+                cfg)
+        rows = res['data']['rows']
+        by_key = {(x['name'], x['height_cm'], x['run']): x for x in rows}
+        self.assertIn(('自定义样', 5.0, 1), by_key, '自定义样品行回读丢了')
+        self.assertAlmostEqual(float(by_key[('自定义样', 5.0, 1)]['m'][0]),
+                               9.1234, places=6)
+        self.assertAlmostEqual(float(by_key[('空管', None, 1)]['m'][0]),
+                               8.3660, places=6)
+        self.assertEqual(sum(1 for x in rows if x['name'] in ('', None)), 2,
+                         '两条未命名的空行必须从 base 并回来（不被吞）')
+        self.assertEqual(len(rows), 14, '行数应为 11 讲义行 + 自定义 + 2 空行')
+
+    # ------------------------------------------------------------ (h) 半填数据出报告
+    def test_partial_data_builds_report_without_crash(self):
+        """只填了部分读数（标定链缺环）时报告照出，表 3/表 4 相应格印 '—'。
+
+        曾经的崩点：`a['chi_m'][3.0] * 1e8` 在 chi_m 为 None 时抛
+        TypeError——用户给样品行录了数、但莫尔盐/空管那几行还空着，
+        一键导出直接 500。
+        """
+        from unittest import mock
+        data = self.mag.empty_data()
+        data['temperature_C'] = 21.5
+        r0 = data['rows'][0]                     # 空管：只填 0 A 与 3 A 上行
+        r0['m'][0], r0['m'][1] = '8.3660', '8.3654'
+        ru = data['rows'][7]                     # 未知样 5cm(1)：填了但没有标样
+        ru['m'][0], ru['m'][1] = '10.4895', '10.4972'
+        an = self.server.run_analysis(data)
+        self.assertEqual(an['by_sample'].get('未知样', {}).get(5.0, {})
+                         .get('chi_m', {}).get(3.0), None,
+                         '缺标样读数时 χ_m 必须留 None，不许造数')
+        report = support.load_module(TOOL, 'report')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = str(Path(tmp) / 'partial.docx')
+            with mock.patch.object(report, 'INTRO_IMG', ''):
+                report.build_report(an, self.server.default_config(), out,
+                                    str(Path(tmp) / 'figures'),
+                                    self.server.TEMPLATE)
+            self.assertTrue(Path(out).is_file())
+            self.assertGreater(Path(out).stat().st_size, 10000)
+            # 缺温度（None）也不能崩：室温句印 '—'
+            data['temperature_C'] = None
+            an2 = self.server.run_analysis(data)
+            out2 = str(Path(tmp) / 'partial-notemp.docx')
+            with mock.patch.object(report, 'INTRO_IMG', ''):
+                report.build_report(an2, self.server.default_config(), out2,
+                                    str(Path(tmp) / 'figures2'),
+                                    self.server.TEMPLATE)
+            self.assertTrue(Path(out2).is_file())
 
     def test_preview_on_empty_data_returns_png(self):
         for kind in ('chi_m', 'mu', 'n', 'bogus'):
@@ -188,7 +341,10 @@ class MagnetDefaultDataTests(unittest.TestCase):
         self.assertEqual(s['data']['tube'], {})
 
     def test_clear_endpoint_writes_empty_table(self):
-        """「清空数据」：写 11 组空表、清空内存，再读 state 仍为空。"""
+        """「清空数据」：写 11 组空表、清空内存，再读 state 仍为空。
+
+        清空后的行壳仍须与示例同行列规模（清的是读数，不是表格本身）。
+        """
         with open(self.server.DATA_FILE, 'w', encoding='utf-8') as fh:
             json.dump(self.mag.sample_data(), fh)
         code, r = self.post_json('/api/clear',
@@ -196,12 +352,14 @@ class MagnetDefaultDataTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(r['samples'], {})
         self.assertTrue(all(v is None for row in r['data']['rows']
-                            for v in row['m']))
+                            for v in row['m'] + row['B']))
         with open(r['saved_path'], encoding='utf-8') as fh:
             saved = json.load(fh)
         self.assertEqual(len(saved['rows']), 11)
+        self.assertTrue(all(len(row['m']) == 6 and len(row['B']) == 6
+                            for row in saved['rows']))
         self.assertTrue(all(v is None for row in saved['rows']
-                            for v in row['m']))
+                            for v in row['m'] + row['B']))
         _code, s = self.get_json('/api/state')
         self.assertEqual(s['samples'], {})
 

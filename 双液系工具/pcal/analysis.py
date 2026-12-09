@@ -21,6 +21,9 @@ def default_config():
         'pressure': None,
         # ---- 处理
         'composition_mode': 'frac',    # 'frac' 质量分数（讲义口径，默认）/ 'ratio' 质量比（旧报告对照）
+        # 折射率平行读数次数（只控制表格列数与报告表头；数据里有几个读数就平均几个）
+        'curve_rep': phase.CURVE_REP_DEFAULT,   # 标准曲线：讲义要求每瓶读三次
+        'boil_rep': phase.BOIL_REP_DEFAULT,     # 沸点测定：气/液各读一次
         'sigma_n': 0.0005,             # 折射率读数标准差（最后一位估读）
         'lit_T_K': 337.95,             # 文献恒沸点（CRC，见参照报告引用）
         'lit_w': 0.3128,               # 文献恒沸组成：乙醇质量分数（会按口径换算）
@@ -33,9 +36,18 @@ def default_config():
 
 PERSIST_KEYS = (
     'student_name', 'student_id', 'group', 'group_no', 'date',
-    'room_temp', 'pressure', 'composition_mode', 'sigma_n',
-    'lit_T_K', 'lit_w', 'data_dir',
+    'room_temp', 'pressure', 'composition_mode', 'curve_rep', 'boil_rep',
+    'sigma_n', 'lit_T_K', 'lit_w', 'data_dir',
 )
+
+
+def normalize_rep(value, default):
+    """读数次数：取 1~6 的整数，非法值退回默认。"""
+    try:
+        i = int(round(float(value)))
+    except (TypeError, ValueError):
+        return int(default)
+    return i if i in phase.REP_CHOICES else int(default)
 
 
 def merge_saved(cfg, saved):

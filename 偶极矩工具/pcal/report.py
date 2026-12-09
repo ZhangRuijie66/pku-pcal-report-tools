@@ -59,6 +59,24 @@ def _ok(v):
         return False
 
 
+def _filled_sols(r):
+    """只取**填过任何读数**的溶液行。
+
+    默认表格按示例规模铺了空白占位行（全 None，见 dipole.skeleton）：
+    这种行不进报告表格——全「—」的行没有信息量，还把有效数据挤出版面；
+    保留原始编号 s['no']，表格里行号仍与界面一致。缺读数格照常显示「—」。
+    """
+    return [s for s in (r.get('solutions') or []) if s.get('filled', True)]
+
+
+def _example_sol(r, *keys):
+    """报告举例用的溶液行：第一条指定量都能算出来的行（未必是 1 号）。"""
+    for s in _filled_sols(r):
+        if all(_ok(s.get(k)) for k in keys):
+            return s
+    return None
+
+
 # ---------------------------------------------------------------- 数字格式
 
 
@@ -232,6 +250,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
 # ---------------------------------------------------------------- 3.1 摩尔分数
 def _sec_x(rb, r):
+    sols = _filled_sols(r)
+    s1 = _example_sol(r, 'x')
     rb.heading('3.1 摩尔分数的计算', 2)
     rb.para([
         '本报告环己烷摩尔质量 ', ('t', 'M_{1}', ITALIC), ' = %s g·mol^{-1}、'
@@ -240,12 +260,12 @@ def _sec_x(rb, r):
         % k(r['M2'], 3),
         '均采用手册值^{[2]}且视为常数。表1列出各组溶液称取的正丁醇质量 ',
         ('t', 'm_{1}', ITALIC), ' 和溶液总质量 ', ('t', 'm_{2}', ITALIC),
-        '，摩尔分数由下式计算（以 1 号溶液为例）：',
+        '，摩尔分数由下式计算' +
+        ('（以 %d 号溶液为例）：' % s1['no'] if s1 else '：'),
     ], keep_next=True)
-    # 只填了一部分读数时可能一组「齐全」的溶液都没有（默认首屏就是空表）：
-    # 这时不举 1 号溶液为例（会 IndexError），只给公式本身。
-    s1 = r['solutions'][0] if r['solutions'] else None
-    if s1 and _ok(s1['x']):
+    # 一组能算出 x 的溶液都没有（默认首屏就是空表/只填了部分读数）：
+    # 这时不举实例（会 IndexError 或印 nan），只给公式本身。
+    if s1:
         rb.equation(r'x=\frac{m_{1}/M_{2}}{m_{1}/M_{2}+(m_{2}-m_{1})/M_{1}}'
                     r'=\frac{%.3f/%.3f}{%.3f/%.3f+(%.3f-%.3f)/%.3f}=%.4f'
                     % (s1['m1'], r['M2'], s1['m1'], r['M2'],
@@ -255,7 +275,7 @@ def _sec_x(rb, r):
     rb.para('后文将会讨论，本实验的主要误差来源是拟合的不确定度，'
             '故不计算摩尔分数的不确定度。')
     rows = [[str(s['no']), k(s['m1'], 3), k(s['m2'], 3), k(s['x'], 4)]
-            for s in r['solutions']]
+            for s in sols]
     rb.caption('表1  各溶液原始数据及摩尔分数')
     rb.table(['编号', 'm_{1} / g', 'm_{2} / g', 'x'], rows,
              widths_cm=[2.0, 3.4, 3.4, 3.4], keep_together=True)
@@ -274,7 +294,7 @@ def _sec_eps(rb, r, png_eps):
         k(r['c_empty'], 2), k(r['c_empty'], 2),
         k(r['c_cyc'], 2), k(r['c_cyc'], 2),
     ]]
-    for s in r['solutions']:
+    for s in _filled_sols(r):
         c = s['c_mean']
         rows.append([str(s['no']), k(r['c_empty'], 2), k(r['c_empty'], 2),
                      k(c, 2), k(c, 2)])
@@ -294,9 +314,9 @@ def _sec_eps(rb, r, png_eps):
     rb.equation(r"C_{分}=C'_{空}-\frac{C'_{环}-C'_{空}}{ε_{环}-1}=%s\ pF"
                 % k(r['C_dist'], 2))
     rb.equation(r"C₀=\frac{C'_{环}-C'_{空}}{ε_{环}-1}=%s\ pF" % k(r['C0'], 2))
-    s1 = r['solutions'][0] if r['solutions'] else None
+    s1 = _example_sol(r, 'c_mean', 'eps')
     rb.para('故各溶液的介电常数为：', keep_next=True)
-    if s1 and _ok(s1['c_mean']) and _ok(s1['eps']):
+    if s1:
         rb.equation(r"ε=\frac{C'_{样}-C_{分}}{C₀}=\frac{%s-%s}{%s}=%.2f"
                     % (k(s1['c_mean'], 2), k(r['C_dist'], 2), k(r['C0'], 2),
                        s1['eps']))
@@ -304,7 +324,7 @@ def _sec_eps(rb, r, png_eps):
         rb.equation(r"ε=\frac{C'_{样}-C_{分}}{C₀}")
     rb.para('各溶液的计算结果如表3所示。同理，本实验的主要误差来源是线性拟合，'
             '故不计算介电常数的不确定度。')
-    rows = [[str(s['no']), k(s['eps'], 2)] for s in r['solutions']]
+    rows = [[str(s['no']), k(s['eps'], 2)] for s in _filled_sols(r)]
     rb.caption('表3  各溶液介电常数计算结果')
     rb.table(['编号', 'ε'], rows, widths_cm=[2.4, 3.0], keep_together=True)
 
@@ -332,7 +352,7 @@ def _sec_rho(rb, r, png_rho):
     rb.heading('3.3.1 密度计测量结果', 3)
     rb.para('DE45 型数字密度计测量的原始数据如表4所示，每组溶液平行测量两次'
             '（两次结果相同，取平均值参与后续计算）。')
-    rows = [[str(s['no']), k(s['rho'], 5)] for s in r['solutions']]
+    rows = [[str(s['no']), k(s['rho'], 5)] for s in _filled_sols(r)]
     rows.append(['环己烷', k(r['rho_cyc_measured'], 5)])
     rows.append(['正丁醇', k(r['rhoB_de45'], 5)])
     rb.caption('表4  DE45 型密度计测量原始数据')

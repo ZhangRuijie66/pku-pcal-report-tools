@@ -126,6 +126,9 @@ def _config_from(payload=None):
 
 
 def _normalize_data(data):
+    # 走 dipole.normalize_data：**空行、空读数格一律保留**（占位行不丢、
+    # 数组空位留 None），绝不拿示例数值回填；非 dict 退化成空壳
+    # （与示例同行列规模、读数全空）。见 dipole.skeleton/normalize_data。
     return dipole.normalize_data(data)
 
 
@@ -144,7 +147,8 @@ def _current_data():
             return _normalize_data(load_data(path))
         except (OSError, ValueError):
             pass
-    # 没有已保存数据文件 → **空数据**（键齐全、读数为空），不再是示例数据。
+    # 没有已保存数据文件 → **空数据**（键与示例齐全、同行列规模，读数全空：
+    # 5 组溶液、C′空/环己烷 C′样/比重瓶 m_w 各 2 格待填），不再是示例数据。
     # 以前这里回退 dipole.sample_data()，网页一打开就把 2025 年那批参考报告
     # 读数显示成自己的数据，没留神就导出报告。要示例请走「载入示例数据」
     # （GET /api/sample，只回数据、不落盘）。

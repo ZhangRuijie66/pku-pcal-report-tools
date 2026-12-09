@@ -158,22 +158,55 @@ def _div(num_, den):
 
 
 # ---------------------------------------------------------------- 空数据
+def skeleton(template=None):
+    """把一份数据换成同形状的「空壳」：行数、平行读数个数保持不变，
+    所有数值置 None（字符串置 ''）。
+
+    没有已保存数据时，表格按示例数据（2025 年那批）的行列规模铺**空行**
+    （5 组溶液、C′空/环己烷 C′样/比重瓶 m_w 各 2 个平行读数格），
+    打开就能照着填；**一个读数都不填**——2025 年别人的数值绝不借壳还魂
+    （2026-11-29 口径：默认不许载入示例读数，演示请走「载入示例数据」）。
+    """
+    src = template if template is not None else sample_data()
+
+    def blank(v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return None
+        if isinstance(v, str):
+            return ''
+        if isinstance(v, dict):
+            return {key: blank(x) for key, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [blank(x) for x in v]
+        return v
+
+    return blank(src)
+
+
 def empty_data():
-    """空数据形状（**默认状态**）：键与 :func:`sample_data` 齐全，读数全空。
+    """空数据形状（**默认状态**）：键与 :func:`sample_data` 齐全，且与示例
+    **同行列规模**（溶液 5 行、平行读数各 2 格），读数全空。
 
     服务器在没有已保存数据文件时拿它当「当前数据」。以前回退的是
     ``sample_data()``，于是网页一打开就把 2025 年那批示例读数显示成自己的
     数据，没留神就导出 → 报告里全是别人的数（见 server._current_data）。
     示例现在只能由界面上的「载入示例数据」（``GET /api/sample``）显式载入。
     """
-    return {
-        'T': None,
-        'c_empty': [],
-        'cyclo': {'c_sample': [], 'rho': None},
-        'solutions': [],
-        'butanol': {'rho_de45': None, 'n': None},
-        'pycno': {'m0': None, 'mw': [], 'mB': None},
-    }
+    return skeleton()
+
+
+def _row_has_reading(row):
+    """这一行溶液是否填过**任何**读数——全 None 的占位行不算填过。
+
+    警告统计只数「填过数的行」：默认铺的 5 行空表不许制造
+    「读数不全 / 拟合退化」这类噪声（与双液系同口径，2026-12）。
+    """
+    row = row or {}
+    if any(_num(row.get(k)) is not None for k in ('m1', 'm2', 'rho')):
+        return True
+    return any(_num(v) is not None for v in (row.get('c_sample') or []))
 
 
 def is_empty_data(data):
@@ -216,52 +249,57 @@ def is_empty_data(data):
 def normalize_data(data):
     """界面/JSON 数据整理成内核格式。
 
-    ⚠ **缺的字段一律留 None / 空列表，绝不拿示例数据回填**。以前这里是
+    ⚠ **缺的字段一律留 None / 空位，绝不拿示例数据回填数值**。以前这里是
     ``base = sample_data()`` 逐项补（连残缺的溶液行都按序号去借示例的
     m₁/m₂/ρ/C′），于是用户少填一格，报告里就悄悄多出 2025 年别人的读数，
     而且界面看不出来——静默造假比丢一行更糟。现在：
 
-      · 数字解析失败 / 键缺失 → None；列表缺失 → []（`floats` 跳过非数字项）；
-      · 溶液行整行皆空 → 丢掉（界面上刚点「+ 添加一行」还没填的那行）；
-        填了一部分的行**原样保留**，缺的数字留 None，由 :func:`analyze`
-        把它排除在拟合之外并给出「读数不全」告警；
+      · 数字解析失败 / 键缺失 → None；**平行读数数组里的空位保留成 None**
+        （保住格子位次，前端才知道该格是「待填」而不是「这一列不存在」）；
+      · 整行皆空的溶液行**也保留**（界面上刚点「+ 添加一行」还没填的那行），
+        :func:`analyze` 只把「填过读数」的行计入警告统计，空行不制造噪声；
+      · **键整个缺失**时按 :func:`skeleton` 的示例规模补空壳（只补形状、
+        不补数值）；显式给了空列表（``[]``）就尊重原样——已保存数据什么样
+        读回来就什么样；
       · 数据齐全时输出与改动前**逐位一致**（回归基准 μ=1.6627369 由
         tests/test_modules.py 钉住）。
     """
     if not isinstance(data, dict):
         return empty_data()
+    shell = skeleton()
     out = {}
 
-    def floats(vals):
-        out_v = []
-        for v in vals or []:
-            try:
-                v = float(v)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(v):
-                out_v.append(v)
-        return out_v
+    def arr(vals, default):
+        """平行读数数组：逐位解析，空位保留 None；键缺失才按空壳补格子。"""
+        if vals is None:
+            return list(default)
+        if isinstance(vals, (list, tuple)):
+            return [_num(v) for v in vals]
+        one = _num(vals)          # 旧数据里的标量读数：包成一格
+        return [one] if one is not None else []
 
     out['T'] = _num(data.get('T'))
-    out['c_empty'] = floats(data.get('c_empty'))
+    out['c_empty'] = arr(data.get('c_empty'), shell['c_empty'])
     cyc = data.get('cyclo') or {}
-    out['cyclo'] = {'c_sample': floats(cyc.get('c_sample')),
+    out['cyclo'] = {'c_sample': arr(cyc.get('c_sample'),
+                                    shell['cyclo']['c_sample']),
                     'rho': _num(cyc.get('rho'))}
+    src_sols = (data.get('solutions') if data.get('solutions') is not None
+                else shell['solutions'])
     sols = []
-    for s in (data.get('solutions') or []):
+    for s in src_sols:
         s = s or {}
-        row = {'m1': _num(s.get('m1')), 'm2': _num(s.get('m2')),
-               'c_sample': floats(s.get('c_sample')), 'rho': _num(s.get('rho'))}
-        if (row['m1'] is not None or row['m2'] is not None
-                or row['rho'] is not None or row['c_sample']):
-            sols.append(row)
+        sols.append({'m1': _num(s.get('m1')), 'm2': _num(s.get('m2')),
+                     'c_sample': arr(s.get('c_sample'),
+                                     shell['solutions'][0]['c_sample']),
+                     'rho': _num(s.get('rho'))})
     out['solutions'] = sols
     but = data.get('butanol') or {}
     out['butanol'] = {'rho_de45': _num(but.get('rho_de45')),
                       'n': _num(but.get('n'))}
     py = data.get('pycno') or {}
-    out['pycno'] = {'m0': _num(py.get('m0')), 'mw': floats(py.get('mw')),
+    out['pycno'] = {'m0': _num(py.get('m0')),
+                    'mw': arr(py.get('mw'), shell['pycno']['mw']),
                     'mB': _num(py.get('mB'))}
     return out
 
@@ -392,15 +430,20 @@ def analyze(data, cfg=None):
     C0 = _div(c_cyc - c_empty, eps_cyc - 1.0)
     C_dist = c_empty - C0
 
-    # sols 是「界面有什么就摆什么」（残缺行保留，缺的量为 NaN，供报告表格
-    # 显示「—」）；xs/epss/rhos 只收 m₁/m₂/ρ/C′样 齐全的行——拿半截数据
-    # 去拟合出来的 ε₁、ρ₁ 会污染 A/B/C 一直到 μ。
+    # sols 是「界面有什么就摆什么」（**空白占位行也原样保留**、缺的量为 NaN，
+    # 供报告表格按行对齐显示「—」）；xs/epss/rhos 只收 m₁/m₂/ρ/C′样 齐全的行——
+    # 拿半截数据去拟合出来的 ε₁、ρ₁ 会污染 A/B/C 一直到 μ。
+    # filled 标记该行是否填过任何读数：警告统计只数填过数的行，
+    # 默认铺的 5 行空表不许制造「读数不全 / 拟合退化」噪声（2026-12 口径）。
     sols = []
     xs, epss, rhos = [], [], []
+    n_filled = 0
     c_first = None
     for i, s in enumerate(data['solutions'], 1):
         c_mean = _mean(s['c_sample'])
         m1, m2, rho = s['m1'], s['m2'], s['rho']
+        filled = _row_has_reading(s)
+        n_filled += 1 if filled else 0
         complete = None not in (m1, m2, rho, c_mean) and (
             (m1 / M2) + ((m2 - m1) / M1) != 0)
         if complete:
@@ -411,12 +454,14 @@ def analyze(data, cfg=None):
         else:
             x = eps = float('nan')
         sols.append({'no': i, 'm1': m1, 'm2': m2, 'x': x,
-                     'c_mean': _f(c_mean), 'rho': _f(rho), 'eps': eps})
+                     'c_mean': _f(c_mean), 'rho': _f(rho), 'eps': eps,
+                     'filled': filled})
         if complete:
             xs.append(x)
             epss.append(eps)
             rhos.append(rho)
     n_fit = len(xs)
+    n_blank = len(sols) - n_filled
 
     eps_fit = _ols(xs, epss)
     rho_fit = _ols(xs, rhos)
@@ -531,21 +576,36 @@ def analyze(data, cfg=None):
 
     # ---- 数据质量告警（必须放在所有计算之后，否则退化输入会在跑到这里
     # 之前就崩掉，告警永远执行不到——这正是原来「溶液只剩 1 组时只看到
-    # 弹栈、看不到任何提示」的原因）
-    if n_fit < 3:
-        warnings.append('溶液数据不足 3 组（读数齐全的 %d 组，表中共 %d 组），'
-                        'ε–x 与 ρ–x 拟合无意义' % (n_fit, len(sols)))
-    if 0 < n_fit < len(sols):
-        warnings.append('有 %d 组溶液读数不全（m₁/m₂/ρ/C′样 必须齐全），'
-                        '这些组没有参与拟合' % (len(sols) - n_fit))
-    if eps_fit.get('degenerate'):
-        warnings.append('所有溶液点的组成 x 相同或有效点不足，ε–x 拟合退化')
-    elif np.isfinite(eps_fit['r2']) and eps_fit['r2'] < 0.99:
-        warnings.append('ε–x 拟合 R² = %.4f 偏低，请检查数据' % eps_fit['r2'])
-    if rho_fit.get('degenerate'):
-        warnings.append('所有溶液点的组成 x 相同或有效点不足，ρ–x 拟合退化')
-    elif np.isfinite(rho_fit['r2']) and rho_fit['r2'] < 0.99:
-        warnings.append('ρ–x 拟合 R² = %.4f 偏低，请检查数据' % rho_fit['r2'])
+    # 弹栈、看不到任何提示」的原因）。
+    # 只统计**填过读数的行**：默认铺的 5 行空白占位行（一格读数都没有）
+    # 不参与「不足 3 组 / 读数不全 / 拟合退化」的计数，否则网页一打开
+    # 就是一屏假警报（2026-12 口径）。全表皆空由服务端的「尚未录入」人话
+    # 兜底；有读数但都不齐全时给一条「待填」提示而不是技术噪声。
+    if not n_filled:
+        # 整表一格读数都没有（默认空壳）时不吭声：服务端 _summary 的
+        # 「尚未录入实验数据」已经把现状说清楚了，别刷重复的。
+        if n_blank and not is_empty_data(data):
+            warnings.append('溶液表里还没有任何读数（共 %d 行待填）：请填写 '
+                            'm₁/m₂/C′样/ρ，或点「载入示例数据」'
+                            % n_blank)
+    else:
+        if n_fit < 3:
+            warnings.append('溶液数据不足 3 组（读数齐全的 %d 组，填过读数的共 '
+                            '%d 组，空白行不计），ε–x 与 ρ–x 拟合无意义'
+                            % (n_fit, n_filled))
+        if 0 < n_fit < n_filled:
+            warnings.append('有 %d 组溶液读数不全（m₁/m₂/ρ/C′样 必须齐全，'
+                            '空白行不计），这些组没有参与拟合'
+                            % (n_filled - n_fit))
+    if n_filled:
+        if eps_fit.get('degenerate'):
+            warnings.append('所有溶液点的组成 x 相同或有效点不足，ε–x 拟合退化')
+        elif np.isfinite(eps_fit['r2']) and eps_fit['r2'] < 0.99:
+            warnings.append('ε–x 拟合 R² = %.4f 偏低，请检查数据' % eps_fit['r2'])
+        if rho_fit.get('degenerate'):
+            warnings.append('所有溶液点的组成 x 相同或有效点不足，ρ–x 拟合退化')
+        elif np.isfinite(rho_fit['r2']) and rho_fit['r2'] < 0.99:
+            warnings.append('ρ–x 拟合 R² = %.4f 偏低，请检查数据' % rho_fit['r2'])
 
     return {
         'T_c': T_c, 'T_K': T_K, 'M1': M1, 'M2': M2,

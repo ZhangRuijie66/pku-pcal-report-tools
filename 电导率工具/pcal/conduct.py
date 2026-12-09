@@ -8,7 +8,8 @@
     弱电解质两种方法求标准电离平衡常数 K°。
 
 原始数据是手记读数（电导率仪无数据导出），存放在
-``<数据目录>/电导率数据.json``；没有该文件时用内置的 2025 参照数据。
+``<数据目录>/电导率数据.json``；没有该文件时按 :func:`empty_data`
+铺空壳（行列规模照 2025 年示例、读数一律留空，**不再默认载入示例读数**）。
 电导率一律以 S·m⁻¹ 存储（字符串保留原始读数的有效位数——末位不确定度
 规则「最后一位的 2」依赖小数位数）。
 """
@@ -113,7 +114,65 @@ DEFAULT_DATA = {
 DATA_FILENAME = '电导率数据.json'
 
 
-# 最近一次 load_data_ex 导致「用户数据不可用、改用参照数据」的留证文件路径。
+# ---------------------------------------------------------------- 空壳数据
+#
+# 2026-11-29 口径（与双液系 phase.skeleton / empty_data 同一套思路）：
+# 打开网页时**没有已保存数据**，表格按 2025 年示例数据的行列规模铺空行
+# （物种、行数照旧），读数一律留空——绝不把示例读数悄悄填进表格里，
+# 免得用户把别人的数当成自己的（旧行为：load_data_ex 直接把 DEFAULT_DATA
+# 落盘顶作初始数据）。示例数据本身仍是自检/回归与「载入示例」的唯一来源：
+# sample_data() 原样深拷贝 DEFAULT_DATA，字符串读数不许变成 float
+# （'1.250' 变 1.25 会丢末尾 0，σ_κ 与有效位口径都依赖原始字符串）。
+
+def sample_data():
+    """2025 参照示例数据（DEFAULT_DATA 的深拷贝）。
+
+    仅供自检/回归（run.py --test、钉 Λm∞ 与 K° 的基准值）使用；
+    **不得**作为「无已保存数据」时的默认值——那走 :func:`empty_data`。
+    """
+    return _deep_default()
+
+
+def skeleton(template=None):
+    """把一份数据换成同形状的「空壳」：行数、格子数保持不变，值全清空。
+
+    递归规则（与双液系一致）：bool 原样保留；数值 → None；字符串 → ''；
+    dict / list 逐元素递归、长度不变。注意 conc/kappa 在 DEFAULT_DATA 里
+    是**字符串**（保留末位 0），空壳里对应的是 ''，不是 0.0 也不是 None——
+    与「读数一律以字符串存储」的口径保持一致。
+    ``combo`` 是结构选项而不是读数，由 :func:`empty_data` 显式恢复。
+    """
+    src = template if template is not None else DEFAULT_DATA
+
+    def blank(v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return None
+        if isinstance(v, str):
+            return ''
+        if isinstance(v, dict):
+            return {key: blank(x) for key, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [blank(x) for x in v]
+        return v
+
+    return blank(src)
+
+
+def empty_data():
+    """无已保存数据时的当前数据形状：与示例同行列规模、读数全空。
+
+    四个物种各 5 行（照 2025 年示例铺），浓度与 κ 的格子留 ''，等用户填；
+    ``combo`` 保持默认组合（加项 NaAc+HCl、减项 NaCl）——它是组合式的
+    结构选择，不是读数，清空只会让老数据读回来时对不上。
+    """
+    data = skeleton()
+    data['combo'] = dict(DEFAULT_COMBO)
+    return data
+
+
+# 最近一次 load_data_ex 导致「用户数据不可用、改用空白数据」的留证文件路径。
 # `/api/data` 保存成功后据此提示用户「原文件已备份为 xxx.corrupt-时间戳」。
 #
 # 用 threading.local()：服务器是 ThreadingHTTPServer，每个请求一个线程。
@@ -163,15 +222,18 @@ def last_corrupt_path():
 def load_data_ex(data_dir):
     """读数据 JSON，返回 ``(data, path, warnings)``——推荐调用方式。
 
-    行为（2026-11-08 收紧，对应"打开页面 → 真实读数消失"事故）：
+    行为（2026-11-08 收紧，对应"打开页面 → 真实读数消失"事故；
+    2026-12 再改：兜底一律用 :func:`empty_data` 空壳，**不再拿 2025 年
+    示例读数顶包**——示例数值进表格就是把别人的数当成自己的）：
 
-    * 文件**不存在且没有留证文件** → 落一份默认数据（便于用户直接在文件里改）；
+    * 文件**不存在且没有留证文件** → 落一份空壳数据（行数照示例、读数留空，
+      便于用户直接在文件里改）；
     * 文件**存在但是坏 JSON** → **改名留证**（``*.corrupt-<时间戳>``），
-      返回默认数据 + 一条告警。**绝不把默认数据写回磁盘顶掉坏文件**——
+      返回空壳数据 + 一条告警。**绝不把任何数据写回磁盘顶掉坏文件**——
       旧代码 ``except (OSError, ValueError): pass`` 之后无条件重写默认数据，
       用户真实的实验读数就这样被 1387 字节的示例数据覆盖了；
     * 文件不存在**但目录里有留证文件** → 说明刚坏过、用户正在修，
-      这时也**不初始化**，免得默认数据抢先占住原文件名，把用户手工
+      这时也**不初始化**，免得新数据抢先占住原文件名，把用户手工
       恢复的那份挡住。
 
     留证路径另存进 :func:`last_corrupt_path`，供 ``/api/data`` 保存成功后
@@ -182,7 +244,7 @@ def load_data_ex(data_dir):
     path = os.path.join(data_dir, DATA_FILENAME) if data_dir else None
     warnings = []
     if not path:
-        return _deep_default(), None, warnings
+        return empty_data(), None, warnings
 
     try:
         data = read_json(path, None)
@@ -192,32 +254,33 @@ def load_data_ex(data_dir):
             _set_last_corrupt_path(bad)
             warnings.append(
                 '%s 不是合法 JSON（%s），已改名留证为 %s，'
-                '本次改用内置参照数据。修好留证文件后放回原名即可恢复。'
+                '本次改用空白数据（按示例行列铺空行，读数留空）。'
+                '修好留证文件后放回原名即可恢复。'
                 % (os.path.basename(path), exc.original,
                    os.path.basename(bad)))
         else:
             warnings.append(
                 '%s 不是合法 JSON（%s），且无法改名留证，'
-                '本次改用内置参照数据。' % (os.path.basename(path),
-                                            exc.original))
-        return _deep_default(), None, warnings
+                '本次改用空白数据（读数留空，不含任何示例值）。'
+                % (os.path.basename(path), exc.original))
+        return empty_data(), None, warnings
     except OSError as exc:
-        warnings.append('读取 %s 失败：%s。本次改用内置参照数据。'
+        warnings.append('读取 %s 失败：%s。本次改用空白数据（读数留空）。'
                         % (os.path.basename(path), exc))
-        return _deep_default(), path, warnings
+        return empty_data(), path, warnings
 
     if data is None:                       # 文件真的不存在
         old = _latest_quarantine(data_dir, DATA_FILENAME)
         if old:
-            # 刚留过证，用户可能正在手工修 → 不要再拿默认数据占位
+            # 刚留过证，用户可能正在手工修 → 不要再拿新数据占位
             _set_last_corrupt_path(old)
             warnings.append(
                 '%s 不存在，但目录里留有 %s.corrupt-* 留证文件。'
                 '为免覆盖你的原始读数，本次不自动生成数据文件；'
                 '把修好的留证文件改回 %s 即可恢复。'
                 % (DATA_FILENAME, DATA_FILENAME, DATA_FILENAME))
-            return _deep_default(), None, warnings
-        data = _deep_default()
+            return empty_data(), None, warnings
+        data = empty_data()
         try:
             os.makedirs(data_dir, exist_ok=True)
             atomic_write_json(path, data)
@@ -225,7 +288,7 @@ def load_data_ex(data_dir):
             warnings.append('初始化数据文件失败：%s' % exc)
             path = None
         return data, path, warnings
-    return _merge(_deep_default(), data), path, warnings
+    return _merge(empty_data(), data), path, warnings
 
 
 def load_data(data_dir):
@@ -248,6 +311,9 @@ def _deep_default():
 def _merge(base, patch):
     """浅层合并 + solutions 逐键合并，容忍 JSON 里少写字段。
 
+    基底是 ``base``（调用方给 :func:`empty_data` 空壳）的深拷贝：
+    **缺的字段留空，绝不拿示例读数回填**；文件里多写的物种原样保留。
+
     ⚠ 合并**不删除** patch 里的额外物种：2026-11-20 把物种从
     NaNO₃/HNO₃ 改成 NaCl/HCl 以后，用户磁盘上的老 ``电导率数据.json``
     里仍是旧物种，合并后会同时存在四个物种（NaCl/NaAc/HCl/HAc 加上
@@ -255,9 +321,8 @@ def _merge(base, patch):
     已经不存在的物种，就会在 ``combo_lambda_inf`` 里抛 KeyError。
     那种情况由 ``analysis._usable_combo`` 兜住。
     """
-    out = _deep_default()
-    for k, v in base.items():
-        out[k] = v
+    out = json.loads(json.dumps(base if base is not None else empty_data(),
+                                ensure_ascii=False))
     for k, v in (patch or {}).items():
         if k == 'solutions' and isinstance(v, dict):
             for sk, sv in v.items():
@@ -438,11 +503,17 @@ def solution_table(sol, kappa_w):
 def prepare(data):
     """把数据 JSON 转成计算所需的上下文。返回 dict。"""
     kw_us = to_float(data.get('kappa_w_uS'))
+    # KCl 标准值是验收参考常数（不是读数）：空壳里留 None，
+    # 这里回落到 CRC 口径的 KCL_THEORY_US。⚠ 不能用 `or`——
+    # to_float 空值给的是 NaN，而 NaN 是「真值」，`or` 兜不住。
+    kcl_theory = to_float(data.get('kcl_theory_uS'))
+    if not math.isfinite(kcl_theory):
+        kcl_theory = KCL_THEORY_US
     ctx = dict(
         kappa_w_us=kw_us,
         kappa_w=kw_us * 1e-4,          # μS·cm⁻¹ → S·m⁻¹
         kcl_label=to_float(data.get('kcl_label_uS')),
-        kcl_theory=to_float(data.get('kcl_theory_uS')) or KCL_THEORY_US,
+        kcl_theory=kcl_theory,
         kcl_after=to_float(data.get('kcl_after_uS')),
         cell_label=to_float(data.get('cell_constant_label')),
         cell=to_float(data.get('cell_constant')),

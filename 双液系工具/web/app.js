@@ -5,7 +5,16 @@ const $ = (id) => document.getElementById(id);
 const COVER_FIELDS = ['student_name', 'student_id', 'group', 'group_no',
   'date', 'room_temp', 'pressure'];
 const OPT_FIELDS = ['sigma_n', 'lit_T_K', 'lit_w'];
+const REP_FIELDS = ['curve_rep', 'boil_rep'];
 const DATA_FIELDS = ['n_cyclohexane', 'n_ethanol'];
+/* 折射率平行读数次数：标准曲线默认 3 次、沸点测定默认 1 次（处理选项卡片可调）。
+   REP 是界面状态（表格列数），只随下拉框和数据加载变化，输入读数时不重绘表格。 */
+const REP_DEFAULT = { curve_rep: 3, boil_rep: 1 };
+let REP = { curve_rep: 3, boil_rep: 1 };
+
+function repOf(kind) {
+  return Math.min(6, Math.max(1, Number(REP[kind]) || REP_DEFAULT[kind]));
+}
 
 let STATE = null;
 let DATA = null;
@@ -61,6 +70,9 @@ function fillConfig(c) {
     if (el) el.value = (c[k] === null || c[k] === undefined) ? '' : c[k];
   });
   $('composition_mode').value = c.composition_mode || 'frac';
+  REP_FIELDS.forEach((k) => {
+    setRep(k, c[k]);
+  });
 }
 function readConfig() {
   const cfg = {};
@@ -73,6 +85,10 @@ function readConfig() {
   OPT_FIELDS.forEach((k) => {
     const el = $(k);
     if (el) cfg[k] = el.value === '' ? null : Number(el.value);
+  });
+  REP_FIELDS.forEach((k) => {
+    const el = $(k);
+    if (el) cfg[k] = Number(el.value) || REP_DEFAULT[k];
   });
   cfg.composition_mode = $('composition_mode').value;
   cfg.data_dir = DATA_DIR || null;
@@ -88,8 +104,41 @@ function fillData(d) {
     const el = $(k);
     if (el) el.value = (DATA[k] === null || DATA[k] === undefined) ? '' : DATA[k];
   });
+  syncRepFromData();
   renderCurve();
   renderBoil();
+}
+
+/* 表格载入/导入后定列数：**有读数就跟着数据走**（只读过一次的历史数据
+   不该被排成 3 列空格），一行读数都没有时才用「处理选项」里的设定
+   （标准曲线默认 3 次、沸点测定默认 1 次）。 */
+function syncRepFromData() {
+  const curveLens = (DATA.curve || [])
+    .map((p) => readNList(p && p.n).length).filter((v) => v > 0);
+  const boilLens = (DATA.boiling || [])
+    .flatMap((b) => [readNList(b && b.n_g).length, readNList(b && b.n_l).length])
+    .filter((v) => v > 0);
+  if (curveLens.length) setRep('curve_rep', Math.max(...curveLens));
+  if (boilLens.length) setRep('boil_rep', Math.max(...boilLens));
+}
+function setRep(key, value) {
+  REP[key] = Math.min(6, Math.max(1, Math.round(Number(value) || REP_DEFAULT[key])));
+  const el = $(key);
+  if (el) el.value = String(REP[key]);
+}
+/* 改读数次数：先收好当前表格（含空行），再按新列数重绘，已填的读数不丢。 */
+function applyRepChange(key, value) {
+  DATA = readData();
+  setRep(key, value);
+  renderCurve();
+  renderBoil();
+  if (window.PcalDraft) PcalDraft.save();
+}
+function readNList(v) {
+  if (v == null) return [];
+  const arr = Array.isArray(v) ? v : [v];
+  return arr.filter((x) => x !== null && x !== undefined && x !== '' && !isNaN(x))
+    .map(Number);
 }
 
 function readBottles() {
@@ -98,12 +147,14 @@ function readBottles() {
   document.querySelectorAll('#curveTable tbody tr[data-bottle]').forEach((tr) => {
     const m1 = tr.querySelector('input[data-f="m1"]');
     const m2 = tr.querySelector('input[data-f="m2"]');
-    const n = tr.querySelector('input[data-f="n"]');
     const m1v = m1 && m1.value !== '' ? Number(m1.value) : null;
     const m2v = m2 && m2.value !== '' ? Number(m2.value) : null;
-    const nv = n && n.value !== '' ? Number(n.value) : null;
-    if (m1v == null && m2v == null) return;
-    points.push({ m1: m1v, m2: m2v, n: nv });
+    const ns = Array.from(tr.querySelectorAll('input[data-f="n"]'))
+      .map((el) => (el.value === '' ? null : Number(el.value)))
+      .filter((v) => v != null && !isNaN(v));
+    // 空行也保留：默认表格按示例的行数铺空行等着填，
+    // 一重算就丢掉等于没铺（合并序号也要与勾「剔除」时的序号对得上）。
+    points.push({ m1: m1v, m2: m2v, n: ns });
     const ex = tr.querySelector('input[data-f="exclude"]');
     if (ex && ex.checked) exclude.push(points.length);   // 合并序号：0 = 纯环己烷
   });
@@ -117,12 +168,12 @@ function readBoils() {
       const el = tr.querySelector('input[data-f="' + f + '"]');
       return el && el.value !== '' ? Number(el.value) : null;
     };
-    const vE = g('v_ethanol'), vC = g('v_cyclohexane');
-    if (vE == null && vC == null) return;
+    const list = (f) => Array.from(tr.querySelectorAll('input[data-f="' + f + '"]'))
+      .map((el) => (el.value === '' ? null : Number(el.value)))
+      .filter((v) => v != null && !isNaN(v));
     out.push({
-      v_ethanol: vE, v_cyclohexane: vC,
-      n_g: [g('n_g1'), g('n_g2')].filter((v) => v != null),
-      n_l: [g('n_l1'), g('n_l2')].filter((v) => v != null),
+      v_ethanol: g('v_ethanol'), v_cyclohexane: g('v_cyclohexane'),
+      n_g: list('n_g'), n_l: list('n_l'),
       T_c: g('T_c'), p_kpa: g('p_kpa'),
     });
   });
@@ -141,10 +192,30 @@ function readData() {
 }
 
 /* ---------------------------------------------------------------- 渲染 */
+function nCells(values, count, attrs) {
+  const list = values || [];
+  let html = '';
+  for (let j = 0; j < count; j += 1) {
+    const v = list[j];
+    html += '<td><input type="number" step="0.0001" ' + attrs + ' value="' +
+      (v == null ? '' : esc(v)) + '"></td>';
+  }
+  return html;
+}
+function meanCell(values) {
+  const list = readNList(values);
+  const mean = list.length
+    ? (list.reduce((a, b) => a + b, 0) / list.length).toFixed(4) : '';
+  return '<td class="hint" style="margin:0">' + (mean || '—') + '</td>';
+}
+
 function renderCurve() {
   const rows = DATA.curve || [];
-  let html = '<thead><tr><th>#</th><th>m₁ 乙醇 /g</th><th>m₂ 环己烷 /g</th>' +
-    '<th>n</th><th>剔除</th><th></th></tr></thead><tbody>';
+  const r = repOf('curve_rep');
+  let html = '<thead><tr><th>#</th><th>m₁ 乙醇 /g</th><th>m₂ 环己烷 /g</th>';
+  for (let j = 1; j <= r; j += 1) html += '<th>n' + (r > 1 ? ' ' + j : '') + '</th>';
+  if (r > 1) html += '<th>平均 n</th>';
+  html += '<th>剔除</th><th></th></tr></thead><tbody>';
   html += bottleRow(-1, null);
   rows.forEach((p, i) => { html += bottleRow(i, p); });
   html += bottleRow(rows.length, null);   // 纯乙醇锚点（x=1），原来漏了这一行
@@ -159,30 +230,39 @@ function renderCurve() {
       const label = i < 0 ? '纯环己烷（x=0）' : '纯乙醇（x=1）';
       const nVal = i < 0 ? DATA.n_cyclohexane : DATA.n_ethanol;
       const pure = i < 0 ? 'cyc' : 'eth';
+      const blank = '<td></td>'.repeat(Math.max(0, r - 1)) + (r > 1 ? '<td></td>' : '');
+      let cells = '';
+      for (let j = 0; j < r; j += 1) {
+        const v = j === 0 ? nVal : null;
+        cells += '<td><input type="number" step="0.0001" data-f="pure_n" data-pure="' +
+          pure + '" value="' + (v == null ? '' : esc(v)) + '"></td>';
+      }
       return '<tr style="color:#5b6472"><td>' + idx + '</td>' +
-        '<td colspan="2">' + label + '</td>' +
-        '<td><input type="number" step="0.0001" data-f="pure_n" data-pure="' +
-        pure + '" value="' + (nVal == null ? '' : esc(nVal)) + '"></td>' +
-        '<td></td><td></td></tr>';
+        '<td colspan="2">' + label + '</td>' + cells +
+        blank + '<td></td><td></td></tr>';
     }
     return '<tr data-bottle="' + i + '"><td>' + idx + '</td>' +
       '<td><input type="number" step="any" data-f="m1" value="' +
       (p.m1 == null ? '' : esc(p.m1)) + '"></td>' +
       '<td><input type="number" step="any" data-f="m2" value="' +
       (p.m2 == null ? '' : esc(p.m2)) + '"></td>' +
-      '<td><input type="number" step="0.0001" data-f="n" value="' +
-      (p.n == null ? '' : esc(p.n)) + '"></td>' +
+      nCells(p.n, r, 'data-f="n"') +
+      (r > 1 ? meanCell(p.n) : '') +
       '<td><input type="checkbox" data-f="exclude"' + (excl ? ' checked' : '') + '></td>' +
       '<td><button class="btn mini" data-del-bottle="' + i + '">删</button></td></tr>';
   }
-  // 纯组分的折射率在左侧「纯组分折射率」卡片里修改
+  // 纯组分的折射率在左侧「纯组分折射率」卡片里修改；表首/表尾那一列同样可改，
+  // 若把读数次数调到 1 以上，多次读数的平均值会写回卡片（与首列联动）。
 }
 
 function renderBoil() {
   const rows = DATA.boiling || [];
-  let html = '<thead><tr><th>#</th><th>V 乙醇 /mL</th><th>V 环己烷 /mL</th>' +
-    '<th>n_g1</th><th>n_g2</th><th>n_l1</th><th>n_l2</th>' +
-    '<th>T /℃</th><th>p /kPa</th><th></th></tr></thead><tbody>';
+  const r = repOf('boil_rep');
+  let html = '<thead><tr><th>#</th><th>V 乙醇 /mL</th><th>V 环己烷 /mL</th>';
+  for (let j = 1; j <= r; j += 1) html += '<th>n_g' + (r > 1 ? ' ' + j : '') + '</th>';
+  for (let j = 1; j <= r; j += 1) html += '<th>n_l' + (r > 1 ? ' ' + j : '') + '</th>';
+  if (r > 1) html += '<th>平均 n_g</th><th>平均 n_l</th>';
+  html += '<th>T /℃</th><th>p /kPa</th><th></th></tr></thead><tbody>';
   rows.forEach((b, i) => {
     const ng = b.n_g || [], nl = b.n_l || [];
     html += '<tr data-boil="' + i + '"><td>' + (i + 1) + '</td>' +
@@ -190,14 +270,9 @@ function renderBoil() {
       (b.v_ethanol == null ? '' : esc(b.v_ethanol)) + '"></td>' +
       '<td><input type="number" step="any" data-f="v_cyclohexane" value="' +
       (b.v_cyclohexane == null ? '' : esc(b.v_cyclohexane)) + '"></td>' +
-      '<td><input type="number" step="0.0001" data-f="n_g1" value="' +
-      (ng[0] == null ? '' : esc(ng[0])) + '"></td>' +
-      '<td><input type="number" step="0.0001" data-f="n_g2" value="' +
-      (ng[1] == null ? '' : esc(ng[1])) + '"></td>' +
-      '<td><input type="number" step="0.0001" data-f="n_l1" value="' +
-      (nl[0] == null ? '' : esc(nl[0])) + '"></td>' +
-      '<td><input type="number" step="0.0001" data-f="n_l2" value="' +
-      (nl[1] == null ? '' : esc(nl[1])) + '"></td>' +
+      nCells(ng, r, 'data-f="n_g"') +
+      nCells(nl, r, 'data-f="n_l"') +
+      (r > 1 ? meanCell(ng) + meanCell(nl) : '') +
       '<td><input type="number" step="0.01" data-f="T_c" value="' +
       (b.T_c == null ? '' : esc(b.T_c)) + '"></td>' +
       '<td><input type="number" step="0.1" data-f="p_kpa" value="' +
@@ -513,11 +588,12 @@ async function importTable(target) {
         return;
       }
       const kept = [];
-      if (old.length === curve.length && curve.every((p) => p.n == null) &&
-          old.some((p) => p && p.n != null)) {
+      if (curve.length && old.length && curve.length === old.length &&
+          curve.every((p) => readNList(p.n).length === 0) &&
+          old.some((p) => p && readNList(p.n).length)) {
         curve.forEach((p, i) => {
-          if (p.n == null && old[i] && old[i].n != null) {
-            p.n = old[i].n; kept.push(i + 1);
+          if (readNList(p.n).length === 0 && old[i] && readNList(old[i].n).length) {
+            p.n = readNList(old[i].n); kept.push(i + 1);
           }
         });
       }
@@ -531,6 +607,7 @@ async function importTable(target) {
       await recalc();
       toast('已导入 ' + curve.length + ' 行工作曲线' +
         (hasPure ? '与纯组分 n' : '') +
+        (REP.curve_rep > 1 ? '（每行 ' + REP.curve_rep + ' 个折射率读数）' : '') +
         (kept.length ? '，保留了原表格对应位置的折射率' : '') +
         (boils.length ? '；文件里另有 ' + boils.length + ' 行沸点数据' : ''), 6000);
     } else {
@@ -602,18 +679,25 @@ function bindUI() {
     const del = e.target.closest('button[data-del-bottle]');
     if (del) deleteBottle(Number(del.dataset.delBottle));
   });
-  // 纯组分 n 在「工作曲线滴瓶」表首/表尾与「纯组分折射率」卡片里都能改，双向同步。
+  // 纯组分 n 在「工作曲线滴瓶」表首/表尾与「纯组分折射率」卡片里都能改，双向同步；
+  // 表格里改了多次读数时，卡片跟随平均值。
   $('curveTable').addEventListener('input', (e) => {
     const el = e.target.closest('input[data-pure]');
     if (!el) return;
     const card = $(el.dataset.pure === 'cyc' ? 'n_cyclohexane' : 'n_ethanol');
-    if (card) card.value = el.value;
+    if (!card) return;
+    const vals = Array.from(
+      document.querySelectorAll('#curveTable input[data-pure="' + el.dataset.pure + '"]'),
+    ).map((x) => (x.value === '' ? null : Number(x.value)))
+      .filter((v) => v != null && !isNaN(v));
+    card.value = vals.length
+      ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(4) : '';
   });
   ['n_cyclohexane', 'n_ethanol'].forEach((id) => {
     $(id).addEventListener('input', () => {
       const pure = id === 'n_cyclohexane' ? 'cyc' : 'eth';
-      const el = document.querySelector('#curveTable input[data-pure="' + pure + '"]');
-      if (el) el.value = $(id).value;
+      document.querySelectorAll('#curveTable input[data-pure="' + pure + '"]')
+        .forEach((el, j) => { el.value = j === 0 ? $(id).value : ''; });
     });
   });
   $('boilTable').addEventListener('click', (e) => {
@@ -622,6 +706,10 @@ function bindUI() {
   });
   $('chartKind').onchange = drawChart;
   $('composition_mode').onchange = recalc;
+  REP_FIELDS.forEach((k) => {
+    const el = $(k);
+    if (el) el.onchange = () => applyRepChange(k, el.value);
+  });
   document.querySelectorAll('.field input, .field select').forEach((el) => {
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter') recalc(); });
   });

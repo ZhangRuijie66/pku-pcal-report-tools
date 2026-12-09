@@ -152,11 +152,18 @@ def solution_headers(an):
 
 
 def _sheet_solutions(an):
-    """溶液数据：每组一行原始读数；x、ε 两列是换算值（回读端忽略，见口径 3）。"""
+    """溶液数据：每组一行原始读数；x、ε 两列是换算值（回读端忽略，见口径 3）。
+
+    只写**填过读数**的行：默认表格按示例规模铺的空白占位行（全 None，见
+    dipole.skeleton）不进数据表——回读端本来就会把这种行跳掉并告警，
+    写出去只会污染表格。行号沿用分析结果的原始编号，与界面一致。
+    """
     inp = _inputs(an).get('solutions') or []
     ncol = len(solution_headers(an)) - 6      # C′样 列数
     rows = []
     for i, s in enumerate(an.get('solutions') or [], 1):
+        if not s.get('filled', True):
+            continue
         raw = inp[i - 1] if i - 1 < len(inp) else {}
         cs = list(raw.get('c_sample') or [])
         if not cs and _isnum(s.get('c_mean')):
