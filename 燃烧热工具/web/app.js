@@ -156,6 +156,17 @@ function showSavedInfo(hasSaved, file) {
   $('savedInfo').title = file || '';
 }
 
+/* 导出成功后顺手把当前配置落盘为默认（settings.json），下次打开自动填回，
+   封面七项不必重填；失败静默，不影响已生成的报告。 */
+async function persistConfigOnExport(cfg) {
+  try {
+    await api('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: cfg }),
+    });
+  } catch (e) { /* 落盘失败不影响已生成的报告 */ }
+}
+
 async function saveAsDefault() {
   const cfg = readConfigForm();
   try {
@@ -217,8 +228,8 @@ function fillConfigForm(c) {
     else $(id).value = '';
   };
   set('water_volume_mL', c.water_volume_mL);
-  set('pressure_kPa', c.pressure_kPa);
-  set('temperature_C', c.temperature_C);
+  set('pressure_kPa', c.pressure_kPa ?? c.pressure);
+  set('temperature_C', c.temperature_C ?? c.room_temp);
   set('water_density', c.water_density);
   set('water_capacity', c.water_capacity);
   set('cotton_heat', c.cotton_heat);
@@ -243,6 +254,9 @@ function readConfigForm() {
     pressure_kPa: num('pressure_kPa'),
     water_volume_mL: num('water_volume_mL'),
     temperature_C: num('temperature_C'),      // 界面用摄氏度
+    // 封面七项守门按 room_temp/pressure 两键检查：与上面的「室温」「大气压强」
+    // 输入框同源，随同一组值一起提交并持久化。
+    room_temp: num('temperature_C'), pressure: num('pressure_kPa'),
     force_temperature: $('force_temperature').checked,
     water_density: num('water_density'),
     water_capacity: num('water_capacity'),
@@ -948,6 +962,7 @@ async function doExport() {
     });
     busy(false);
     toast('已生成：' + res.path, 6000);
+    persistConfigOnExport(cfg);
     clearDraft();
     if (window.PcalDraft) PcalDraft.clear();
     setStatus('报告已生成：' + res.filename);

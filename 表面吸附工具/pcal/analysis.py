@@ -30,6 +30,10 @@ def default_config():
         # 报告的表题、摘要等处一律从这里取，不再写死「正丁醇」——
         # 换溶质时只改这一处，不用改 report.py（2026-11-27 体检后加的）。
         'solute_name': '正丁醇',
+        # 报告版本（绪论课第 39 页 pairing）：本实验默认交**简写版**
+        # （与化学动力学完整版配对），界面上可切回完整版。归一化见
+        # adsorption.report_version_of。
+        'report_version': 'lite',
         # 浏览/导入文件的文件夹（数据本体在 data/表面吸附数据.json）。
         # None = 交给 server.default_data_dir() 运行时推导，不写死盘符。
         'data_dir': None,
@@ -42,7 +46,7 @@ PERSIST_KEYS = (
     'room_temp', 'pressure', 'conc_axis', 'zero_correction',
     'height_mode', 'height_sum', 'repeat_n_bubble', 'repeat_n_plate',
     'data_dir',
-    'solute_name',
+    'solute_name', 'report_version',
 )
 
 

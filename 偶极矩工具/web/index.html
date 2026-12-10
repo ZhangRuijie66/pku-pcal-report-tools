@@ -194,6 +194,7 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
           <option value="lite">简写版（不单列讨论，讨论部分按满分计）</option>
         </select>
       </div>
+      <p class="hint" style="margin:2px 0 6px">第一轮=简写版、第二轮=完整版；两实验一简一全（绪论课第 39 页）。</p>
       <div class="grid2">
         <div class="field"><label>μ 文献值 /D</label><input type="number" step="0.01" id="lit_mu"></div>
         <div class="field"><label>电容误差假设 σ_C′ /pF</label><input type="number" step="0.005" id="sigma_c_check"></div>
@@ -203,7 +204,7 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
         <div class="field"><label>σ_ρ₂（假设）</label><input type="number" step="0.00001" id="sigma_rho2"></div>
         <div class="field"><label>温度波动假设 /℃</label><input type="number" step="0.5" id="sigma_T_check"></div>
       </div>
-      <p class="hint">σ_n、σ_ρ₂ 是参考报告口径的假设值；σ_C′ 只用于 4.1.1 的
+      <p class="hint">σ_n、σ_ρ₂ 是参考报告口径的假设值；σ_C′ 只用于报告 4.1 的
         「若每个电容读数有 0.01 pF 误差」的估算。</p>
     </section>
 

@@ -421,6 +421,8 @@ class KineticsDefaultsTests(unittest.TestCase):
         data = self.kin.sample_data()
         data['groups'] = data['groups'][:2]
         cfg = self._cfg(student_name='测', student_id='1',
+                        group='3', group_no='8', date='2026/12/01',
+                        room_temp=22.0, pressure=101.3,
                         order_group=data['groups'][-1]['label'])
         r = self.srv._export(cfg, data)
         self.assertTrue(r['ok'])
@@ -765,7 +767,9 @@ document.querySelectorAll = (sel) => {
         g0['data'] = [[60, 3.0], [120, 2.0], [180, 1.2]]
         g1['label'], g1['acid_nominal'] = 'B', 4.0
         g1['data'] = [[60, 3.1], [120, 1.0]]           # 比 A 少一个点 → 末行「—」
-        cfg = self._cfg(student_name='测', student_id='2', order_group='A')
+        cfg = self._cfg(student_name='测', student_id='2',
+                        group='3', group_no='8', date='2026/12/01',
+                        room_temp=22.0, pressure=101.3, order_group='A')
         self.assertFalse(self.srv._is_blank(data))
         r = self.srv._export(cfg, data)
         self.assertTrue(r['ok'])

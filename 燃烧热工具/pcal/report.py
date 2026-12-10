@@ -12,6 +12,7 @@ from . import combustion as cb
 from . import plotting
 from .analysis import SUBSTANCES
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import k, val, unc, pm, pct, SIG_DIGITS
 
 def pm(x, u, n=SIG_DIGITS, unit=''):
@@ -107,6 +108,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if progress:
             progress(msg)
 
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
+
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     doc = rb.doc
     rounds = analysis.rounds
@@ -124,7 +130,14 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     ndQ = int(cfg.get('round_qv_to', 1))
 
     # ---- 封面（课程 2026 模板：题目 + 姓名/学号/组别/实验日期/室温/大气压强）
+    # 室温/大气压取「报告信息」里填的 cfg 值（封面七项守门按 room_temp/
+    # pressure 两键检查）；旧口径的 temperature_C/pressure_kPa 继续兼容，
+    # 都没有时室温退回数据文件头里的温度、大气压留空由守门拦截提示。
     T_room = rounds[0]['temperature'] if rounds else 298.15
+    room_val = next((cfg.get(key) for key in ('room_temp', 'temperature_C')
+                     if cfg.get(key) not in (None, '')), None)
+    pres_val = next((cfg.get(key) for key in ('pressure', 'pressure_kPa')
+                     if cfg.get(key) not in (None, '')), None)
     group = str(cfg.get('group') or '').strip()
     group_no = str(cfg.get('group_no') or '').strip()
     if group and group_no:
@@ -138,8 +151,9 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         '组别': group_txt,
         '组号': group_no,              # 老模板有这一行，新模板没有，命中不了就算了
         '实验日期': cfg.get('date'),
-        '室温': '%.1f ℃' % (T_room - 273.15),
-        '大气压强': ('%s kPa' % cfg.get('pressure_kPa')) if cfg.get('pressure_kPa') else None,
+        '室温': (('%.1f ℃' % float(room_val)) if room_val is not None
+               else '%.1f ℃' % (T_room - 273.15)),
+        '大气压强': ('%s kPa' % pres_val) if pres_val is not None else None,
     })
     rb.set_header_title(REPORT_TITLE)
 
@@ -165,34 +179,34 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if m:
             mol_lines.append((it, m))
     main_it, main_mol = (mol_lines[0] if mol_lines else (samples[0], None))
-    std_name = std['name']
     main_name = main_it['name']
     dTm = main_it['dT']
     sigma_mol = main_mol['sigma_kJ_per_mol'] if main_mol else None
     Qp_mol = main_mol['Qp_kJ_per_mol'] if main_mol else None
     sub = SUBSTANCES.get(main_it['substance'], SUBSTANCES['custom'])
 
+    # 摘要（绪论课第 30 页 ≤100 字）：方法一句 + 主要结果±误差 + 一句结论。
+    # 注意别写「Qp = QV」——恒压与恒容燃烧热并不相等（正文里有 ΔnRT 换算）。
     abstract = [
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '燃烧热是热化学的基本数据，常用于间接求算难以直接测定的反应热。'
-        '本实验使用氧弹式量热计测定燃烧热。首先以%s为标准物质，通过其完全燃烧使体系水温升高的值，'
-        '结合其理论燃烧热（%s J·g⁻¹），标定出量热计常数' % (std_name, k(analysis.Qv_benzoic, 0)),
-        # 只在示出数值的地方用普通文本（变量斜体、单位正体），不做成公式对象
+        '本实验用氧弹式量热计与雷诺校正法，以苯甲酸标定得量热计常数 ',
         ('t', 'W', ITALIC),
         ('t', ' = (%s) J·K⁻¹' % pm(W, sW)),
-        '，过程中采用雷诺校正消除热交换影响，并扣除镍丝与棉线燃烧热。随后，在相同条件下燃烧%s样品，'
-        '根据测得的温度升高值及已标定的' % main_name,
-        ('t', 'W', ITALIC),
-        '，计算其恒容及恒压燃烧热。',
-    ] + ([
-        '最终测得',
-        (sub.get('tex_label') or sub.get('label') or main_name),
-        '的摩尔燃烧热为',
-        ('t', 'Q_{p} = Q_{V}', ITALIC),
-        ('t', ' = (%s) kJ·mol⁻¹' % pm(Qp_mol, sigma_mol)),
-        ('t', '，与文献值 %s kJ·mol⁻¹ 接近，分析表明温差测量误差是主要误差来源。' % (
-            k(main_mol['literature'], 0) if main_mol['literature'] else '（未给出）')),
-    ] if main_mol else ['（样品未给出分子量，未换算摩尔燃烧热。）'])
+        '，测得',
+    ]
+    if main_mol:
+        abstract += [
+            main_name, '的摩尔燃烧热 ', ('t', 'Q_{p}', ITALIC),
+            ('t', ' = (%s) kJ·mol⁻¹' % pm(Qp_mol, sigma_mol)),
+            '。温差测量为主要误差来源。',
+        ]
+    else:
+        abstract += [
+            main_name, '的恒容燃烧热 ', ('t', 'Q_{V}', ITALIC),
+            ('t', ' = (%s) J·g⁻¹' % pm(
+                main_it['Qv_per_gram'], main_it.get('sigma_Qv_per_gram'))),
+            '。温差测量为主要误差来源。',
+        ]
     rb.para(abstract)
 
     keywords = '燃烧热；氧弹式量热计；' + '；'.join(
@@ -263,6 +277,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     if os.path.exists(APPARATUS_PNG):
         rb.figure(APPARATUS_PNG, caption='图1  氧弹式量热计（左）和氧弹的构造（右）',
                   width_cm=14.5)
+    else:
+        # 正文「装置如图1所示」引用的是讲义装置图（非用户预习照片），
+        # 缺图时只在导出日志里提醒，不改写正文。
+        log('⚠ 图1（装置图）未嵌入：assets/装置图.png 缺失，'
+            '正文「装置如图1所示」悬空，请从讲义补入该图')
     rb.para([
         '测定燃烧热需先知道体系的热容，量热计的热容常用水当量（量热计常数）', ('t', 'W', ITALIC),
         '表示，即除水之外量热计升高 1 K 所需的热量。', ('t', 'W', ITALIC),
@@ -327,7 +346,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     T0 = rounds[0]['temperature']
     rb.para([('t', '本次实验的室温为 '), ('t', 'T', ITALIC),
              ('t', ' = %.2f K（%.1f ℃）。' % (T0, T0 - 273.15))])
-    rb.para('本次实验一共进行了%d轮测量。各轮次的数据均由课程软件'
+    rb.para('本次实验一共进行了%d轮测量。各轮次的数据均由课程软件^{[2]}'
             '（溶解热-燃烧热数据采集与处理 v2.2.4）采集得到，平均每 %s s 记录一个数据点，'
             '每轮记录的时间跨度见表1。每一轮记录的数据说明如下。'
             % (len(rounds), k(np.median(np.diff(rounds[0]['data'].t)), 2)))
@@ -420,6 +439,9 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             _section_sample(rb, analysis, it, cfg, ndQ, sec,
                             sub if it is main_it else None)
 
+    # ---- Origin 复算雷诺校正（对照，不经课程软件）
+    _origin_section(rb, analysis, std, fig_no, len(order) + 2)
+
     # ================================================================ 4 结果与讨论
     rb.heading('4 结果与讨论')
 
@@ -447,7 +469,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             segs = [('t', '%s的' % head)]
             if m2:
                 segs += [('t', '摩尔燃烧热为 '),
-                         ('t', 'Q_{p} = Q_{V}', ITALIC),
+                         ('t', 'Q_{p}', ITALIC),
                          ('t', ' = (%s) kJ·mol⁻¹，即 (%s) J·g⁻¹'
                           % (pm(m2['Qp_kJ_per_mol'], m2['sigma_kJ_per_mol']),
                              pm(m2['Qp_J_per_g'], m2['sigma_J_per_g'])))]
@@ -534,15 +556,32 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     # ================================================================ 参考文献
     rb.heading('参考文献')
-    rb.para('[1] 北京大学化学学院物理化学实验教学组, 物理化学实验(2025年秋季试用),'
-            '北京大学化学与分子工程学院, 2025.', indent_chars=0)
-    rb.para('[2] Haynes W M. CRC Handbook of Chemistry and Physics[M]. CRC Press, 2016: 5-75~5-76.',
-            indent_chars=0)
-    rb.para('[3] 赵泽华, 等. 量热实验数据采集处理软件的自主开发与应用[J]. 大学化学, 2025, 40(11): 402. '
+    # 「宁可少而真」：赵泽华（课程软件数据处理算法来源）在 3.1 有真实引用，
+    # 按首次出现顺序排为 [2]；CRC 手册的引用首次出现在 3.2.2，排为 [3]。
+    rb.para('[1] 北京大学化学学院物理化学实验教学组, 物理化学实验(2026年秋季试用),'
+            '北京大学化学与分子工程学院, 2026.', indent_chars=0)
+    rb.para('[2] 赵泽华, 等. 量热实验数据采集处理软件的自主开发与应用[J]. 大学化学, 2025, 40(11): 402. '
             '（数据处理算法来源，GPL-3.0 开源）', indent_chars=0)
+    rb.para('[3] Haynes W M. CRC Handbook of Chemistry and Physics[M]. CRC Press, 2016: 5-75~5-76.',
+            indent_chars=0)
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
     return out_path
 
 
@@ -558,24 +597,41 @@ def _section_constant(rb, analysis, it, cfg, ndW, sec=2):
     e_t = cfg.get('e_temperature', 0.002)
     Qv_ben = analysis.Qv_benzoic
     num = Qv_ben * it['sample_mass'] + it['sum_q']
+    # 印出的 Qp 必须与内核同源：由 benzoic_enthalpy（摩尔恒压燃烧焓，课程
+    # 软件口径 −3228.2 kJ/mol）除以摩尔质量得到（≈ −26434 J·g⁻¹）。
+    # 之前这里印讲义恒压值 −26460 却配内核折算的 QV = −26424，按正文自己
+    # 印的 Q_V = Q_p − ΔnRT/M_r 手算对不上（−26460 应得 −26450）。
+    _ben_h = cfg.get('benzoic_enthalpy')
+    try:
+        _ben_h = float(_ben_h)
+    except (TypeError, ValueError):
+        _ben_h = cb.BENZOIC_ENTHALPY
+    q_p_ben = _ben_h * 1000.0 / cb.M_BENZOIC
 
     rb.heading([('t', '3.%d.2 量热计常数 ' % sec), ('t', 'W', ITALIC),
                 ('t', ' 的计算')], 3)
     rb.para('由实验原理可知，量热计常数的计算公式为：')
     rb.equation(r'W=\frac{-Q_{V}G-\sum q_{V}}{\Delta T}-DC_{w}')
-    rb.para([('t', '其中 ', {}), ('t', 'Q_{V}', ITALIC), ('t', ' 为苯甲酸的恒容燃烧热，已知苯甲酸恒压燃烧热为 ', {}),
+    rb.para([('t', '其中 ', {}), ('t', 'Q_{V}', ITALIC),
+             ('t', ' 为苯甲酸的恒容燃烧热。已知苯甲酸的摩尔恒压燃烧焓 ', {}),
+             ('t', 'Q_{p,m}', ITALIC),
+             ('t', ' = %s kJ·mol⁻¹^{[3]}，除以摩尔质量即得比恒压燃烧热 ' % k(_ben_h, 1)),
              ('t', 'Q_{p}', ITALIC),
-             ('t', ' = %s J·g⁻¹，两者的关系为：'
-                    % k(it.get('Qp_benzoic_per_gram', -26460), 0))])
+             ('t', ' = %s J·g⁻¹，两者满足：' % k(q_p_ben, 0))])
     rb.equation(r'Q_{V}=Q_{p}-\frac{\Delta nRT}{M_{r}}')
-    rb.para([('t', '其中苯甲酸的分子量 ', {}),
+    rb.para([('t', '其中苯甲酸的摩尔质量 ', {}),
              ('t', 'M_{r}', ITALIC),
-             ('t', ' = %.3f g·mol⁻¹^{[2]}。苯甲酸燃烧方程式为：' % cb.M_BENZOIC)])
+             ('t', ' = %.3f g·mol⁻¹^{[3]}。苯甲酸燃烧方程式为：' % cb.M_BENZOIC)])
     rb.equation(r'C_{7}H_{6}O_{2}(s)+7.5O_{2}(g)=7CO_{2}(g)+3H_{2}O(l)')
     rb.para('故：')
     rb.equation(r'\Delta n=7-7.5=-0.5')
-    rb.para('故恒容燃烧热为：')
-    rb.para([('t', 'Q_{V}', ITALIC), ('t', ' = %s J·g⁻¹。' % k(Qv_ben, 0))])
+    rb.para([('t', '再取 ', {}), ('t', 'R', ITALIC),
+             ('t', ' = 8.3145 J·mol⁻¹·K⁻¹、本轮实验温度 '), ('t', 'T', ITALIC),
+             ('t', ' = %.2f K（表1），代入上式得恒容燃烧热：' % it['temperature'])])
+    rb.equation(r'Q_{V}=Q_{p}-\frac{\Delta nRT}{M_{r}}'
+                r'=%s-\frac{(-0.5)\times 8.3145\times %.2f}{%.3f}'
+                r'=%s\ J\cdot g^{-1}'
+                % (k(q_p_ben, 0), it['temperature'], cb.M_BENZOIC, k(Qv_ben, 0)))
     rb.para('由讲义知镍丝和棉线的恒容燃烧热分别为：')
     rb.para([('t', 'Q_{V-Ni}', ITALIC), ('t', ' = %s J·g⁻¹，' % k(it['nickel_heat'], 0)),
              ('t', 'Q_{V-cot}', ITALIC), ('t', ' = %s J·g⁻¹。' % k(it['cotton_heat'], 0))])
@@ -646,10 +702,11 @@ def _section_sample(rb, analysis, it, cfg, ndQ, sec=2, sub=None):
                    it['sample_mass'], val(Qv, sQv)))
     if mol:
         rb.para([('t', '由于 ', {}), ('m', r'\Delta n=%d' % int(sub.get('dn') or 0)),
-                 ('t', '，且该样品的摩尔质量 ', {}),
+                 ('t', '，恒温下 ', {}), ('m', r'\Delta nRT=0'),
+                 ('t', '，恒压燃烧热与恒容燃烧热数值相等。该样品的摩尔质量 ', {}),
                  ('t', 'M_{r}', ITALIC),
-                 ('t', ' = %.3f g·mol⁻¹^{[2]}。故：' % mol['Mr'])])
-        rb.equation(r'Q_{p}=Q_{V}=%s\times%.3f\ J\cdot mol^{-1}=%s\ kJ\cdot mol^{-1}'
+                 ('t', ' = %.3f g·mol⁻¹^{[3]}。故：' % mol['Mr'])])
+        rb.equation(r'Q_{p}=Q_{V}M_{r}=%s\times%.3f\ J\cdot mol^{-1}=%s\ kJ\cdot mol^{-1}'
                     % (k(Qv, ndQ), mol['Mr'], val(mol['Qp_kJ_per_mol'],
                                                   mol['sigma_kJ_per_mol'])))
     rb.para('接下来计算不确定度。各物理量的不确定度均已在前面算出：')
@@ -666,15 +723,97 @@ def _section_sample(rb, analysis, it, cfg, ndQ, sec=2, sub=None):
         rb.equation(r'=%s\ kJ\cdot mol^{-1}' % unc(mol['sigma_kJ_per_mol']))
     rb.para('综上：')
     if mol:
-        rb.equation(r'Q_{p}=Q_{V}=(%s)\ kJ\cdot mol^{-1}'
+        rb.equation(r'Q_{p}=(%s)\ kJ\cdot mol^{-1}'
                     % pm(mol['Qp_kJ_per_mol'], mol['sigma_kJ_per_mol']))
     else:
         rb.para([('t', 'Q_{V}', ITALIC),
              ('t', ' = (%s) J·g⁻¹。' % pm(Qv, sQv))])
     if mol and mol['literature']:
-        rb.para('查阅手册^{[2]}，该样品的燃烧热为：')
+        rb.para('查阅手册^{[3]}，该样品的燃烧热为：')
         rb.para([('t', 'Q_{c}', ITALIC),
                  ('t', ' = %s kJ·mol⁻¹。' % k(mol['literature'], 0))])
+
+
+def _figure_slot(rb, caption, width_cm=14.5, height_cm=8.5,
+                 hint='在此粘贴 Origin 导出的雷诺校正图'):
+    """预留贴图框：细灰边框的空白单元格（宽×高固定），下方接图题。
+
+    与 rb.figure 的「图片 + 图题」图块排版一致，只是图片位先留空，
+    由用户把 Origin 导出图粘贴进框内。
+    """
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    from docx.shared import Cm
+    from .docxkit import style_run
+
+    tbl = rb.doc.add_table(rows=1, cols=1)
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tbl.autofit = False
+    tblPr = tbl._tbl.tblPr
+    tblPr.append(parse_xml(
+        r'<w:tblBorders %s>'
+        r'<w:top w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>'
+        r'<w:left w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>'
+        r'<w:bottom w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>'
+        r'<w:right w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>'
+        r'<w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        r'<w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        r'</w:tblBorders>' % nsdecls('w')))
+    row = tbl.rows[0]
+    row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+    row.height = Cm(height_cm)
+    cell = tbl.cell(0, 0)
+    cell.width = Cm(width_cm)
+    cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+    # 框与图题不分家：cell 内段落 keepNext，避免空框单独留到上一页
+    p = cell.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    ppr = p._element.get_or_add_pPr()
+    if ppr.find('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}keepNext') is None:
+        ppr.append(parse_xml('<w:keepNext %s/>' % nsdecls('w')))
+    r = p.add_run('（%s）' % hint)
+    style_run(r, size=10.5, color='A6A6A6')
+    rb.caption(caption, keep_next=False)
+    return tbl
+
+
+def _origin_section(rb, analysis, std, fig_no, sec_no):
+    """3.x Origin 复算雷诺校正：贴图预留框 + 与课程软件结果的空对比表。"""
+    W = analysis.W
+    sW = analysis.sigma_W
+    sigma_dT = analysis.sigma_dT
+    rb.heading('3.%d Origin 复算雷诺校正' % sec_no, 2)
+    rb.para([
+        '为对照课程软件的自动取点与积分，另用 Origin 手工重做一遍雷诺校正：'
+        '任选一组数据，本报告取第%d轮（%s）。把该轮 ' % (std['index'], std['name']),
+        ('t', 'Δ T', ITALIC),
+        ('t', '- ', {}), ('t', 't', ITALIC),
+        ' 数据导出，点火前、点火后两段平台区分别手工列入 Origin 工作表并'
+        '作散点图；对两段平台分别作线性拟合，将两条拟合直线向升温段外延；'
+        '在图上作一竖线并移动其横坐标，使竖线左右两侧、拟合直线与实测曲线'
+        '围成的面积相等，读出竖线处两条直线的纵坐标，其差即为校正温升 ',
+        ('t', 'Δ T_{corr}', ITALIC),
+        ('t', '。再按 3.2 节的公式重算该轮的量热计常数 ', {}), ('t', 'W', ITALIC),
+        ('t', '。Origin 所作的雷诺校正图如图%d所示。' % fig_no),
+    ])
+    _figure_slot(rb, '图%d  Origin 雷诺校正图（贴 Origin 导出图）' % fig_no)
+    rb.para([
+        ('t', 'Δ T_{corr}', ITALIC),
+        ('t', ' 与复算结果对照如表2所示，Origin 一列由手工复算后填入。')])
+    rb.caption('表2  Origin 复算与课程软件结果对比')
+    # ⚠ 表头 'Origin' 是软件名（正体）：_write_header 会把含拉丁字母的
+    # 纯字符串表头当量符号排斜，这里给片段列表显式置正体。
+    rb.table(['项目', '课程软件', [('Origin', {'italic': False})]], [
+        ['ΔT_{corr}/K', val(std['dT'], sigma_dT), DASH],
+        ['W/(J·K⁻¹)', pm(W, sW), DASH],
+        ['两法相对偏差/%', DASH, DASH],
+    ], font_size=10.5, widths_cm=[5.6, 6.4, 5.6])
+    rb.para(['注：若改选待测样品轮复算，将 ', ('t', 'W', ITALIC),
+             ' 一行换为该样品的恒容燃烧热 ', ('t', 'Q_{V}', ITALIC),
+             '；两法相对偏差按 ', ('t', 'Δ T_{corr}', ITALIC),
+             ' 之差除以课程软件值计算。'], indent_chars=0)
+    rb.blank()
 
 
 def _safe(name):

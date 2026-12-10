@@ -5,8 +5,8 @@
 `magnetic.sample_data()`（2025 年参照报告表 1 的称量），打开网页就把
 别人的读数当成"当前数据"。现在默认是空结构（empty_data，键齐全、
 读数全空），示例只能通过界面上的「载入示例数据」（/api/sample）显式
-载入；空数据下 /api/state、/api/calc、/api/preview 不崩，导出报告回
-400 友好错误。
+载入；空数据下 /api/state、/api/calc、/api/preview 不崩，导出报告不拦截但
+回包带「空壳」醒目告警（前端警示色呈现）。
 
 用例：
   (a) 无保存文件时 /api/state 的 data 不含示例特征值，**行壳与示例同行列规模**
@@ -14,7 +14,8 @@
   (b) 空数据下 /api/calc 不崩（内核 None 容忍）、/api/preview 出占位 PNG；
   (c) 存在已保存 json 时仍优先加载它；
   (d) /api/sample 仍返回示例数据（POST，不落盘）；
-  (e) 空数据 /api/export 与 /api/export_data → 400 + 友好错误；
+  (e) 空壳数据 /api/export → 200 + 「空壳」醒目告警（不拦截，可导模板看
+      版式）；/api/export_data 仍 400 + 友好错误；
   (f) 空数据的 /api/state 喂给前端冒烟脚本，boot 正常；
   (g) 「+ 添加一行」追加的**空行不被丢弃**：normalize /api/calc 回包行数保持，
       m/B 空位保留 None、字符串读数不被折成 float（不丢末尾 0）；
@@ -45,6 +46,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support                                        # noqa: E402
 
 TOOL = '磁化率工具'
+# 封面七项（绪论课第 41 页守门）：build_report 缺项直接 raise，
+# 报告用例把它并进 default_config 再导出。
+COVER = {'student_name': '测试同学', 'student_id': '2300000000',
+         'group': '3', 'group_no': '8', 'date': '2026-10-24',
+         'room_temp': 22.0, 'pressure': 101.3}
 # 示例称量里最有辨识度的数字（空数据的回包中一个都不许出现）。
 SAMPLE_MARKERS = ('8.366', '10.4654', '10.8382', '10.6726', '10.4972')
 
@@ -301,7 +307,7 @@ class MagnetDefaultDataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = str(Path(tmp) / 'partial.docx')
             with mock.patch.object(report, 'INTRO_IMG', ''):
-                report.build_report(an, self.server.default_config(), out,
+                report.build_report(an, dict(self.server.default_config(), **COVER), out,
                                     str(Path(tmp) / 'figures'),
                                     self.server.TEMPLATE)
             self.assertTrue(Path(out).is_file())
@@ -311,7 +317,7 @@ class MagnetDefaultDataTests(unittest.TestCase):
             an2 = self.server.run_analysis(data)
             out2 = str(Path(tmp) / 'partial-notemp.docx')
             with mock.patch.object(report, 'INTRO_IMG', ''):
-                report.build_report(an2, self.server.default_config(), out2,
+                report.build_report(an2, dict(self.server.default_config(), **COVER), out2,
                                     str(Path(tmp) / 'figures2'),
                                     self.server.TEMPLATE)
             self.assertTrue(Path(out2).is_file())
@@ -368,13 +374,30 @@ class MagnetDefaultDataTests(unittest.TestCase):
         _code, s = self.get_json('/api/state')
         self.assertEqual(s['samples'], {})
 
-    # ------------------------------------------------------------ (e) 导出友好错误
-    def test_export_on_empty_data_is_friendly_error(self):
-        code, r = self.post_json('/api/export', {'config': {}, 'data': None})
-        self.assertEqual(code, 400)                    # 不是 500
-        self.assertFalse(r['ok'])
-        self.assertTrue(any(w in r['error'] for w in ('载入示例', '录入', '回读')),
-                        r['error'])
+    # ---------------------------------------- (e) 空壳数据：导出告警、不拦截
+    def test_export_on_empty_data_warns_without_blocking(self):
+        """空壳数据（所有读数为 null）不再 400 拦截：可能要导模板看版式。
+
+        回包必须带「空壳」醒目告警（前端警示色 toast），progress 通道
+        （logs）随包返回；数据表导出（/api/export_data）维持 400 拦截。
+        """
+        from unittest import mock
+        with mock.patch.object(self.server, 'OUT_DIR', self.tmp.name):
+            code, r = self.post_json('/api/export',
+                                     {'config': dict(COVER), 'data': None})
+            self.assertEqual(code, 200, r)
+            self.assertTrue(r['ok'])
+            self.assertTrue(any('空壳' in w for w in r.get('warnings', [])), r)
+            self.assertTrue(Path(r['path']).exists())
+            self.assertTrue(r.get('logs'), '导出日志未随回包返回')
+            # 数据非空时不带空壳告警
+            code2, r2 = self.post_json('/api/export',
+                                       {'config': dict(COVER),
+                                        'data': self.mag.sample_data()})
+            self.assertEqual(code2, 200, r2)
+            self.assertFalse(any('空壳' in w for w in r2.get('warnings', [])), r2)
+        for p in (r['path'], r2['path']):
+            Path(p).unlink(missing_ok=True)
 
     def test_export_data_on_empty_data_is_friendly_error(self):
         code, r = self.post_json('/api/export_data',
@@ -434,7 +457,7 @@ class MagnetDefaultDataTests(unittest.TestCase):
                 ('lite', ('4 结果与结论', '4.1 实验结果', '4.2 实验结论'),
                  ('4 结果与讨论', '4.2 实验讨论', '4.3 实验结论')),
             ):
-                cfg = dict(self.server.default_config(), report_version=ver)
+                cfg = dict(self.server.default_config(), report_version=ver, **COVER)
                 an = self.server.run_analysis(data, cfg)
                 out = str(Path(tmp) / ('mag-%s.docx' % ver))
                 with mock.patch.object(report, 'INTRO_IMG', ''):

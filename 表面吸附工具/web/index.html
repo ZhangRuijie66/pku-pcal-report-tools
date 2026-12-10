@@ -229,6 +229,14 @@ td input.hwarn:focus,.field input.hwarn:focus{outline:2px solid rgba(217,164,0,.
         <div class="field"><label>室温 /℃</label><input type="number" step="0.1" id="room_temp"></div>
         <div class="field"><label>大气压强 /kPa</label><input type="number" step="0.1" id="pressure"></div>
       </div>
+      <div class="field"><label>报告版本</label>
+        <select id="report_version">
+          <option value="lite">简写版（默认：4.1 末段附简短讨论，不单独列讨论）</option>
+          <option value="full">完整版（4 结果与讨论：结果 / 讨论 / 结论）</option>
+        </select>
+      </div>
+      <p class="hint">与化学动力学配对：本实验简写版、动力学完整版（绪论课第 39 页）；
+        简写版讨论部分不要求写，该部分成绩按满分计。</p>
     </section>
 
     <section class="card">

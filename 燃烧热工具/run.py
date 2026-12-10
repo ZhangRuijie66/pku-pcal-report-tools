@@ -133,6 +133,13 @@ def self_test():
 
     out = os.path.join(OUT_DIR, '自检报告（燃烧热）', '自检报告.docx')
     intro = os.path.join(ASSETS, 'exp_principle.png')
+    # 自检报告不是提交稿：个人档案没填时用占位值兜底，绕开导出封面守门
+    # （绪论课第 41 页：封面七项缺一不得分——只拦真实导出，不拦自检）。
+    for _k, _ph in (('student_name', '自检'), ('student_id', '0000000000'),
+                    ('group', '0'), ('group_no', '0'),
+                    ('date', '—'), ('room_temp', 25.0), ('pressure', 101.3)):
+        if cfg.get(_k) in (None, ''):
+            cfg[_k] = _ph
     rpt.build_report(an, cfg, out, os.path.join(OUT_DIR, '自检报告（燃烧热）', 'figures'),
                      TEMPLATE, intro_image=intro if os.path.exists(intro) else None,
                      progress=lambda m: print('  ·', m))

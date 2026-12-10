@@ -146,6 +146,17 @@ function showSavedInfo(hasSaved, file) {
   $('savedInfo').title = file || '';
 }
 
+/* 导出成功后顺手把当前配置落盘为默认（settings.json），下次打开自动填回，
+   封面七项不必重填；失败静默，不影响已生成的报告。 */
+async function persistConfigOnExport(cfg) {
+  try {
+    await api('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: cfg }),
+    });
+  } catch (e) { /* 落盘失败不影响已生成的报告 */ }
+}
+
 async function saveAsDefault() {
   try {
     await api('/api/settings', {
@@ -214,6 +225,9 @@ function readConfigForm() {
     group: txt('group'), group_no: txt('group_no'), date: txt('date'),
     pressure_kPa: num('pressure_kPa'), water_volume_mL: num('water_volume_mL'),
     temperature_C: num('temperature_C'), force_temperature: $('force_temperature').checked,
+    // 封面守门（report_check.COVER_ITEMS）认 room_temp/pressure 两个键名：
+    // 「室温 /℃」「大气压强 /kPa」输入框同时喂给封面与数据处理，不另设控件。
+    room_temp: num('temperature_C'), pressure: num('pressure_kPa'),
     water_density: num('water_density'), water_capacity: num('water_capacity'),
     solute: $('solute').value, solute_molarmass: num('solute_molarmass'),
     literature_Qs0: num('literature_Qs0'),
@@ -922,6 +936,7 @@ async function doExport() {
     });
     busy(false);
     toast('已生成：' + res.path, 6000);
+    persistConfigOnExport(cfg);
     clearDraft();
     setStatus('报告已生成：' + res.filename);
     const note = (res.messages || []).find(m => m.indexOf('占用') >= 0);

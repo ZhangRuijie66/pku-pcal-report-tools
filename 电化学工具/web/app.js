@@ -109,6 +109,20 @@ function renderKpi(s) {
     '</div><div class="val">' + val + '</div></div>').join('');
 }
 
+function ipVXi(rows) {
+  // log-log 拟合指数 ξ = d ln(ip) / d ln(v)，与 pcal/report.py 同一判据。
+  const pts = rows.filter((r) => r && isFinite(r.v) && isFinite(r.ip) &&
+    r.v > 0 && r.ip > 0);
+  if (pts.length < 2) return null;
+  const xs = pts.map((r) => Math.log(r.v));
+  const ys = pts.map((r) => Math.log(r.ip));
+  const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+  let sxx = 0, sxy = 0;
+  xs.forEach((x, i) => { sxx += (x - mx) * (x - mx); sxy += (x - mx) * (ys[i] - my); });
+  return sxx > 0 ? sxy / sxx : null;
+}
+
 function renderTable1(s) {
   const rows = s.table1 || [];
   let html = '<tr><th>v / (V·s⁻¹)</th><th>Ep / V</th><th>i<sub>pc</sub> / A</th></tr>';
@@ -117,10 +131,17 @@ function renderTable1(s) {
       (isFinite(r.ip) ? r.ip.toExponential(4) : '—') + '</td></tr>';
   });
   $('table1').innerHTML = html;
+  const xi = ipVXi(rows);
+  const verdict = xi === null
+    ? '扫速点不足，暂不判定控制方式。'
+    : (xi >= 0.85 && xi <= 1.15
+      ? '，与 v 近似成正比，呈吸附控制特征。'
+      : (xi >= 0.35 && xi <= 0.65
+        ? '，与 √v 近似成正比，呈扩散控制特征。'
+        : '，介于扩散与吸附控制之间。'));
   $('table1Note').textContent = rows.length
-    ? 'ipc 取自 CHI 峰分析（相对基线的峰高）；比值 ipc(0.2)/ipc(0.1) ≈ ' +
-      (rows.length >= 2 ? (rows[1].ip / rows[0].ip).toFixed(2) : '—') +
-      '，接近扫速比 2，为吸附控制特征。'
+    ? 'ipc 取自 CHI 峰分析（相对基线的峰高）；log-log 拟合指数 ξ ≈ ' +
+      (xi === null ? '—' : xi.toFixed(2)) + verdict
     : '没有可用的峰分析数据。';
 }
 
@@ -509,6 +530,7 @@ async function doExport() {
     });
     busy(false);
     setStatus('已生成报告');
+    persistConfigOnExport(readConfig());
     const logs = (r.logs || []).slice(-3).join('；');
     $('overlay').classList.remove('show');
     toast('已生成：' + r.path, 7000);
@@ -569,6 +591,17 @@ async function scanDir() {
     FILES_DIR = null;
     loadFiles(dir);
   } catch (e) { $('scanInfo').textContent = '扫描失败：' + e.message; }
+}
+
+/* 导出成功后顺手把当前配置落盘为默认（settings.json），下次打开自动填回，
+   封面七项不必重填；失败静默，不影响已生成的报告。 */
+async function persistConfigOnExport(cfg) {
+  try {
+    await api('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: cfg }),
+    });
+  } catch (e) { /* 落盘失败不影响已生成的报告 */ }
 }
 
 async function saveDefault() {

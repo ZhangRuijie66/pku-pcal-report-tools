@@ -198,7 +198,9 @@ class EndpointTests(unittest.TestCase):
 
     def test_report_columns_follow_rep(self):
         cfg = dict(self.srv.default_config(), curve_rep=3, boil_rep=3,
-                   student_name='甲', student_id='1')
+                   student_name='甲', student_id='1',
+                   group='3', group_no='8', date='2026-10-24',
+                   room_temp=22.0, pressure=101.3)   # 封面七项守门
         an = self.srv.phase.analyze(self.srv.phase.sample_data(), cfg)
         out_dir = os.path.join(self.tmp.name, 'rep3')
         os.makedirs(out_dir, exist_ok=True)

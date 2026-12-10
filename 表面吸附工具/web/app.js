@@ -98,6 +98,9 @@ function fillConfig(c) {
     } else el.value = (c[k] === null || c[k] === undefined) ? '' : c[k];
   });
   HMODE = ($('height_mode').value || 'both');
+  // report_version 单独回填：只有显式 'full' 才选完整版，缺键/旧草稿一律简写版
+  const rv = $('report_version');
+  if (rv) rv.value = (c && c.report_version === 'full') ? 'full' : 'lite';
   updateSumPlaceholder();
 }
 function updateSumPlaceholder() {
@@ -126,6 +129,10 @@ function readConfig() {
   cfg.height_sum = $('height_sum').value === '' ? 0 : Number($('height_sum').value);
   cfg.repeat_n_bubble = repeatN('bubble');
   cfg.repeat_n_plate = repeatN('plate');
+  // 下拉框字符串配置：report_version 决定简写版/完整版报告（绪论课第 39 页）。
+  // 本实验默认简写版（与化学动力学完整版配对）；空值按 lite 回退，
+  // 别走 Number(el.value)。
+  cfg.report_version = ($('report_version') || {}).value === 'full' ? 'full' : 'lite';
   cfg.data_dir = DATA_DIR || null;
   return cfg;
 }
@@ -585,6 +592,7 @@ async function doExport() {
     });
     busy(false);
     setStatus('已生成报告');
+    persistConfigOnExport(readConfig());
     const logs = (r.logs || []).slice(-3).join('；');
     toast('已生成：' + r.path, 7000);
     if (window.PcalDraft) PcalDraft.clear();
@@ -615,6 +623,17 @@ async function exportTable(fmt) {
     setStatus('导出失败：' + e.message, 'err');
     toast('导出失败：' + e.message, 5000);
   }
+}
+
+/* 导出成功后顺手把当前配置落盘为默认（settings.json），下次打开自动填回，
+   封面七项不必重填；失败静默，不影响已生成的报告。 */
+async function persistConfigOnExport(cfg) {
+  try {
+    await api('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: cfg }),
+    });
+  } catch (e) { /* 落盘失败不影响已生成的报告 */ }
 }
 
 async function saveDefault() {

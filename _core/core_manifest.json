@@ -10,7 +10,8 @@
     "atomicio.py": "b479864e7fd3fdea8cba0186f6b2bfe0b6dfb11ae0e12a61b0c16bcc446b68d8",
     "dataloc.py": "984cd1e66012e6fd3443dcaf077a76181563c879405770fddda94893fbe06b42",
     "filepick.py": "eb5909efea0526d89bd1ad15abc2f2feec63ebe6be13a33c7225e4482f6e9225",
-    "jsonutil.py": "508a4ea4b2cbeb8d46f1389cf6583b5ba3a6384afc1646be0a188c4eac405193"
+    "jsonutil.py": "508a4ea4b2cbeb8d46f1389cf6583b5ba3a6384afc1646be0a188c4eac405193",
+    "report_check.py": "b5717a1ff6a676ab0a47d43ffe8ab3349b671151c42d7a18ed27359bb67f9145"
   },
   "web_files": {
     "web_draft.js": "f23dfb8643b5fa876e242c0bfe9f26cdfea7c165d12bc8cbcbfa826a1d4d0125"

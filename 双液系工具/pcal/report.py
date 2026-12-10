@@ -22,6 +22,7 @@ import numpy as np
 
 from . import phase, plotting
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import k, val, unc, pm, pct
 
 ITALIC = {'italic': True}
@@ -80,6 +81,21 @@ def _read_raw(row, *keys):
         if v:
             return _n_list(v)
     return []
+
+
+def _read_counts(analysis):
+    """数据里的实际折射率读数次数：(曲线每瓶最多几次, 沸点气/液最多几次)。
+
+    2.2 实验步骤与 3.1.1/3.2.1 的表格、正文都用这一口径——数据里有几个
+    读数就按几次写，一行读数都没有时才回退界面设定，两处不许互相矛盾。
+    """
+    pts = ((analysis or {}).get('curve') or {}).get('points') or []
+    brows = (analysis or {}).get('rows') or []
+    curve_actual = max([len(_read_raw(p, 'n_raw', 'n')) for p in pts] or [0])
+    boil_actual = max([max(len(_read_raw(r, 'n_g_raw', 'n_g')),
+                           len(_read_raw(r, 'n_l_raw', 'n_l')))
+                       for r in brows] or [0])
+    return curve_actual, boil_actual
 
 
 def _rep_word(r):
@@ -198,6 +214,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if progress:
             progress(msg)
 
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
+
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     curve = analysis['curve']
     rows = analysis['rows']
@@ -252,35 +273,22 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     png_phase = save(plotting.make_phase_figure(rows, azeo, mode), 'phase.png')
 
     # ================================================================ 摘要
+    # 绪论课第 30 页 ≤100 字：方法一句 + 恒沸点/组成（带±）+ 一句结论。
+    # 工作曲线拟合细节、与文献值的偏差对照正文都有，摘要不再展开。
     log('撰写摘要…')
     x_name = ('质量比 m(乙醇)/m(环己烷)' if mode == 'ratio' else '乙醇质量分数')
     abs_segs = [
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验用回流冷凝法测定了环己烷-乙醇体系 %d 个不同组成的沸点，'
-        '并用阿贝折射仪测定气、液平衡两相的折射率；由称量法配制已知组成的'
-        '系列溶液建立折射率-组成标准工作曲线（%s，'
-        % (len(rows), _fit_desc(fit)),
-        ('t', 'R^{2}', ITALIC), ' = %s），' % k(fit['r2'], 4),
-        '据此把两相折射率换算为组成，绘制了环己烷-乙醇体系的沸点-成分图。'
-        '结果表明，%s体系的最低恒沸点为 %s K，'
-        % ((('实验压力（约 %s kPa）下' % k(_pressure(rows), 1))
-            if _pressure(rows) is not None else ''),
-           k(azeo['T_K'], 1) if azeo.get('ok') else '—'),
+        '本实验用回流冷凝法与阿贝折射仪绘制了环己烷-乙醇体系的沸点-成分图。',
     ]
     if azeo.get('ok'):
         abs_segs += [
-            '恒沸混合物的组成（%s）为 (%s)。' % (x_name, pm(azeo['w'], azeo['sigma_w'])),
+            '恒沸点为 %s K，恒沸组成（%s）为 (%s)，'
+            % (k(azeo['T_K'], 1), x_name, pm(azeo['w'], azeo['sigma_w'])),
+            '该体系对拉乌尔定律呈正偏差。',
         ]
-        if analysis.get('deviation') is not None:
-            dev = analysis['deviation']
-            abs_segs += [
-                '恒沸点与文献值（%s K^{[4]}）相差 %s K，组成%s约 %s%%，%s'
-                % (k(analysis['lit_T_K'], 2),
-                   k(azeo['T_K'] - analysis['lit_T_K'], 2),
-                   _dev_word(dev), pct(abs(dev) * 100),
-                   '在不确定度范围内与文献值一致。' if abs(dev) < 0.02
-                   else '主要来自多轮沸腾的分馏漂移。'),
-            ]
+    else:
+        abs_segs.append('本次数据不足以定出恒沸点，工作曲线仍可用于组成换算。')
     rb.para(abs_segs)
     rb.para([{'text': '关键词 ', 'bold': True},
              '环己烷-乙醇体系；沸点-成分图；折射率；阿贝折射仪；最低恒沸点'])
@@ -296,6 +304,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         for _ in range(INTRO_BLANK_LINES):
             rb.blank()
         rb.caption('图1  实验目的、原理及方法')
+        log('⚠ 图1 为预留框：提交前请贴入预习报告照片'
+            '（或把照片放到 assets/引言图.jpg）')
 
     # ================================================================ 2 实验部分
     rb.heading('2 实验部分^{[1]}', page_break_before=True)
@@ -326,26 +336,43 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     # ================================================================ 参考文献
     rb.heading('参考文献')
+    # 「宁可少而真」：只保留正文真实引用的条目（雷玲 2016 一条因正文
+    # 仅在二次拟合分支引用它、多数数据下该分支不渲染，已删除并重编号）。
     rb.para('[1] 北京大学化学学院物理化学实验教学组. 物理化学实验（2026年秋季试用）[M]. '
             '北京：北京大学化学与分子工程学院, 2026.', indent_chars=0)
-    rb.para('[2] 雷玲, 陆新华. 乙醇-环己烷双液系气液平衡相图测绘方法改进[J]. '
-            '化工时刊, 2016, 30(01): 22-25.', indent_chars=0)
-    rb.para('[3] Montgomery D C, Peck E A, Vining G G. Introduction to Linear '
+    rb.para('[2] Montgomery D C, Peck E A, Vining G G. Introduction to Linear '
             'Regression Analysis[M]. 6th ed. Hoboken: John Wiley & Sons, 2021.',
             indent_chars=0)
-    rb.para('[4] Haynes W M. CRC Handbook of Chemistry and Physics[M]. '
+    rb.para('[3] Haynes W M. CRC Handbook of Chemistry and Physics[M]. '
             '97th ed. Boca Raton: CRC Press, 2016.', indent_chars=0)
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
     return out_path
 
 
 # ---------------------------------------------------------------- 2.2 步骤
 def _sec_procedure(rb, analysis, fig_no=2, cfg=None):
     rows = analysis['rows']
-    curve_rep = _rep(cfg, 'curve_rep', phase.CURVE_REP_DEFAULT)
-    boil_rep = _rep(cfg, 'boil_rep', phase.BOIL_REP_DEFAULT)
+    # 与 3.1.1/3.2.1 同源：有读数按实际次数写口径，无读数才回退界面设定。
+    _ca, _ba = _read_counts(analysis)
+    curve_rep = _ca or _rep(cfg, 'curve_rep', phase.CURVE_REP_DEFAULT)
+    boil_rep = _ba or _rep(cfg, 'boil_rep', phase.BOIL_REP_DEFAULT)
     b = [r for r in rows if r['v_ethanol'] == 20 and r['v_cyclohexane'] != 20]
     a = [r for r in rows if r['v_cyclohexane'] == 20 and r['v_ethanol'] != 20]
 
@@ -418,10 +445,10 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no,
     has_removed = bool(curve['removed'])
     x_name = '质量比' if mode == 'ratio' else '质量分数'
     # 有读数就按数据里的实际次数排表（只读一次的数据不该出现两列「—」），
-    # 一行读数都没有时才用界面设定铺空列；表格最多单列 MAX_REP_COLS 个读数，
+    # 一行读数都没有时才用界面设定铺空列（口径与 2.2 同源，见 _read_counts）；
+    # 表格最多单列 MAX_REP_COLS 个读数，
     # 其余只进平均值并在表下注明，否则 16 cm 宽里必然折行。
-    seen = [len(_read_raw(p, 'n_raw', 'n')) for p in curve['points']]
-    actual = max(seen or [0])
+    actual = _read_counts(analysis)[0]
     rep = actual or _rep(cfg, 'curve_rep', phase.CURVE_REP_DEFAULT)
     cols = min(rep, MAX_REP_COLS)
     extra = max(0, actual - cols)
@@ -557,7 +584,7 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no,
 
     # 有剔除点：先展示全部数据的拟合
     if _is_pchip(fit_all):
-        rb.para('先对全部 %d 个数据点作三次拟合，仅用于计算学生化残差；'
+        rb.para('先对全部 %d 个数据点作三次拟合，仅用于计算学生化残差^{[2]}；'
                 '全部数据的保形插值如图%d所示。' % (fit_all['n'], fig_no))
     else:
         rb.para('先对全部 %d 个数据点作%s拟合，结果如图%d所示。'
@@ -580,7 +607,7 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no,
     suspects = [o for o in curve['outliers']]
     if suspects:
         rb.heading('3.1.3 离群点判断', 3)
-        rb.para('为判断可疑点是否为离群点，采用经典教科书^{[3]}的方法计算'
+        rb.para('为判断可疑点是否为离群点，采用经典教科书^{[2]}的方法计算'
                 '学生化残差：', keep_next=True)
         rb.equation(r'r_{i}=\frac{e_{i}}{s_{-i}\sqrt{1-h_{ii}}}')
         rb.para(['其中 ', ('t', 'e_{i}', ITALIC),
@@ -631,9 +658,7 @@ def _sec_curve(rb, analysis, curve, png_curve, png_refit, fig_no, tbl_no,
 def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no, cfg=None):
     fit = analysis['curve']['fit']
     mode = analysis['mode']
-    seen = [max(len(_read_raw(r, 'n_g_raw', 'n_g')),
-                len(_read_raw(r, 'n_l_raw', 'n_l'))) for r in rows]
-    actual = max(seen or [0])
+    actual = _read_counts(analysis)[1]   # 口径与 2.2 同源，见 _read_counts
     rep = actual or _rep(cfg, 'boil_rep', phase.BOIL_REP_DEFAULT)
     # 气、液两侧各占一列组：6 列读数已经吃满正文宽，再多就只列 2 组
     cols = min(rep, 2 if actual >= 4 else MAX_REP_COLS)
@@ -696,14 +721,27 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no, cfg=None):
     if rep <= 1:
         tail = tail.replace('平行读数分别反推后取平均，作为该相的组成。',
                             '每个组成的气、液两相各读一次折射率，直接反推为该相组成。')
+    # 表2 气压列的措辞必须与数据一致：只写真正逐条记录过的大气压；
+    # 内核不做气压校正（T_K 就是 T_c + 273.15 的实测值），缺写的行印「—」，
+    # 正文如实说明未逐条记录、沸点按实测值使用。
     ps = [r['p_kpa'] for r in rows if r.get('p_kpa') is not None]
-    if ps and max(ps) - min(ps) < 0.05:
-        tail = tail % ('各次测量的大气压均为 %s kPa' % k(ps[0], 1))
-    elif ps:
-        tail = tail % ('各次测量的压力在 %s~%s kPa 之间微小变化，可忽略其影响'
-                       % (k(min(ps), 1), k(max(ps), 1)))
+    p_miss = [i + 1 for i, r in enumerate(rows) if r.get('p_kpa') is None]
+    if not ps:
+        p_word = '各次测量的大气压未逐条记录，沸点按实测值使用，不作压力校正'
+    elif not p_miss and max(ps) - min(ps) < 0.05:
+        p_word = '各次测量的大气压均为 %s kPa' % k(ps[0], 1)
+    elif not p_miss:
+        p_word = ('各次测量的大气压在 %s~%s kPa 之间微小变化，可忽略其影响'
+                  % (k(min(ps), 1), k(max(ps), 1)))
     else:
-        tail = tail % '各次测量的大气压未记录，温度按实测值使用'
+        p_word = ('第 %s 次测量未记录大气压，表2 对应位置记为「—」；'
+                  '沸点按实测值使用，不作压力校正'
+                  % '、'.join(str(i) for i in p_miss))
+    tail = tail % p_word
+    # 「取剔除离群点后的拟合值」只在真的有剔除时才能写（3.1.4 才会出现）；
+    # 一个点都没剔时如实写拟合来源。
+    fit_src = ('取剔除离群点后的拟合值' if analysis['curve'].get('removed')
+               else '取全部标准点的拟合值（未剔除离群点）')
     if _is_pchip(fit):
         rb.para('为了得到沸点与气、液两相组成的关系，需把折射率换算为组成。'
                 '工作曲线为保形三次插值（单调），按组成反解时用数值求根，'
@@ -714,14 +752,14 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no, cfg=None):
         rb.equation(r'Dx^{3}+Ax^{2}+Bx+C=n')
         rb.para(['其中 ', ('t', 'D', ITALIC), '、', ('t', 'A', ITALIC), '、',
                  ('t', 'B', ITALIC), '、', ('t', 'C', ITALIC),
-                 ' 取剔除离群点后的拟合值，取 [0,1] 内的实根；' + tail])
+                 ' %s，取 [0,1] 内的实根；' % fit_src + tail])
     else:
         rb.para('为了得到沸点与气、液两相组成的关系，需把折射率换算为组成。'
                 '将工作曲线按组成反解（取 [0,1] 内的根，舍去另一个根）：',
                 keep_next=True)
         rb.equation(r'x=\frac{-B-\sqrt{B^{2}-4A(C-n)}}{2A}')
         rb.para(['其中 ', ('t', 'A', ITALIC), '、', ('t', 'B', ITALIC), '、',
-                 ('t', 'C', ITALIC), ' 取剔除离群点后的拟合值；' + tail])
+                 ('t', 'C', ITALIC), ' %s；' % fit_src + tail])
     tbl_no += 1
     srt = sorted(rows, key=lambda r: (r['wg'] if np.isfinite(r['wg']) else 9))
     rows4 = []
@@ -766,7 +804,7 @@ def _sec_boiling(rb, analysis, rows, azeo, png_phase, fig_no, tbl_no, cfg=None):
     if lit_x is not None:
         lit_name = '质量比' if mode == 'ratio' else '乙醇质量分数'
         dev = analysis.get('deviation')
-        rb.para('文献^{[4]}给出该体系的最低恒沸点为 %s K、%s %s；'
+        rb.para('文献^{[3]}给出该体系的最低恒沸点为 %s K、%s %s；'
                 '本实验测得 %s K、(%s)，温度相差 %s K，组成%s约 %s%%。'
                 % (k(lit_T, 2), lit_name, k(lit_x, 4),
                    k(azeo['T_K'], 2), pm(azeo['w'], azeo['sigma_w']),

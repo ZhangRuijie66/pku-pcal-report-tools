@@ -172,6 +172,10 @@ class EndToEndTests(unittest.TestCase):
         Analysis = _analysis_mod().Analysis
         cfg = _analysis_mod().default_config()
         cfg['data_dir'] = _data_dir()
+        # build_report 有封面七项守门（report_check.cover_guard），补齐再放行
+        cfg.update(student_name='测试同学', student_id='2300000000',
+                   group='3', group_no='8', partner_name='合作者',
+                   room_temp=22.0, pressure=101.3)
         cfg.update(cfg_over)
         an = Analysis(cfg)
         an.run()

@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""生成《溶液表面吸附的测定》实验报告 .docx（完整版）。
+"""生成《溶液表面吸附的测定》实验报告 .docx（完整版 / 简写版两档）。
+
+版本开关 cfg['report_version']（界面「报告封面」卡里的下拉，归一化见
+adsorption.report_version_of）。绪论课第 39 页 pairing：本实验默认交
+**简写版**（与化学动力学完整版配对），简写版讨论部分不要求写、该部分
+成绩按满分计；要交完整版时在界面切到「完整版」。
 
     封面
     摘要 / 关键词
@@ -9,9 +14,13 @@
       3.1 最大气泡压力法
       3.2 吊片法
       3.3 两种方法的比较
-    4 结果与讨论
+    4 结果与结论（简写版，默认）
+      4.1 实验结果（末段附一段简短讨论）/ 4.2 实验结论
+    4 结果与讨论（完整版）
       4.1 实验结果 / 4.2 实验讨论 / 4.3 实验结论
     参考文献
+
+两版小节编号均连续，表号图号不受版本影响。
 """
 from __future__ import annotations
 
@@ -26,6 +35,7 @@ from docx.shared import Cm
 from . import plotting
 from .adsorption import gamma_water_default
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import k, pm, pct, sci, sci_pm
 
 ITALIC = {'italic': True}
@@ -119,10 +129,22 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if progress:
             progress(msg)
 
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
+
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     b = analysis['bubble']
     p = analysis['plate']
     axis = analysis['axis']
+
+    # 报告版本（绪论课第 39 页 pairing：本实验默认简写版、动力学完整版）。
+    # cfg 是导出的直接入参、优先采信；analysis 里的那份兜住旧调用只传
+    # 其中一个的路径（与磁化率 report.py 同款双保险）。缺键/乱填一律按
+    # 简写版，只有显式 'full' 才出完整版。
+    lite = str((cfg or {}).get('report_version')
+               or analysis.get('report_version') or 'lite') != 'full'
 
     # ⚠ 溶质名一律从配置取，不再写死「正丁醇」（2026-11-27 体检）。
     # 该实验按讲义是正丁醇，但换成其它醇/表面活性剂时，表题、摘要、
@@ -180,31 +202,36 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     # ================================================================ 摘要
     log('撰写摘要…')
+    # 绪论课第 30 页：摘要限 100 字，按 ≤95 字口径写——方法一句、
+    # 主要结果 ± 误差一个（只报数据实际可得的 Γ∞，两法都有时取气泡法）、
+    # 结论一句；数据缺失的一侧不断言结果。
+    has_b = np.isfinite(b['gamma_inf'])
+    has_p = np.isfinite(p['gamma_inf'])
+    comp = analysis.get('comparison') or {}
     abs_segs = [
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验用最大气泡压力法和吊片法测定了不同浓度' + _so + '水溶液的表面张力。'
-        '以 ', ('t', 'γ', ITALIC), ' 对 ', ('t', _axis_label(axis), ITALIC),
-        ' 作图，并对高浓度线性区作线性拟合，由斜率求得饱和吸附量 ',
-        ('t', 'Γ_{∞}', ITALIC), ' 和分子面积 ', ('t', 'q', ITALIC), '。',
+        '用最大气泡压力法和吊片法测定了不同浓度' + _so +
+        '水溶液的表面张力，由 ',
+        ('t', 'γ', ITALIC), '–', ('t', _axis_label(axis), ITALIC),
+        ' 线性区斜率求 ', ('t', 'Γ_{∞}', ITALIC), ' 与分子面积 ',
+        ('t', 'q', ITALIC), '。',
     ]
-    if np.isfinite(b['gamma_inf']):
+    if has_b or has_p:
+        src, src_name = (b, '气泡法') if has_b else (p, '吊片法')
         abs_segs += [
-            '最大气泡压力法得 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
-            sci_pm(b['gamma_inf'], b['sigma_gamma_inf']), ' mol·m^{-2}，',
-            ('t', 'q', ITALIC), ' = ', pm(b['q'], b['sigma_q']), ' nm^{2}；',
+            src_name, ('t', 'Γ_{∞}', ITALIC), ' = ',
+            sci_pm(src['gamma_inf'], src['sigma_gamma_inf']), ' mol·m^{-2}',
         ]
-    if np.isfinite(p['gamma_inf']):
+        if comp:
+            abs_segs += ['，两法结果存在系统偏差。']
+        elif has_b and has_p:
+            abs_segs += ['，两法结果有待核对。']
+        else:
+            abs_segs += ['。结果待另一方法的数据补充。']
+    else:
         abs_segs += [
-            '吊片法得 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
-            sci_pm(p['gamma_inf'], p['sigma_gamma_inf']), ' mol·m^{-2}，',
-            ('t', 'q', ITALIC), ' = ', pm(p['q'], p['sigma_q']), ' nm^{2}。',
-        ]
-    if analysis.get('comparison'):
-        comp = analysis['comparison']
-        abs_segs += [
-            '两种方法的饱和吸附量相差约 ', pct(abs(comp['rel_gamma'])),
-            '%。最后对线性区各浓度作浓度修正，得到 ', ('t', 'q_{c}', ITALIC),
-            '，并讨论了两种方法的系统偏差与主要误差来源。',
+            '本次录入数据在高浓度线性区选点不足，', ('t', 'Γ_{∞}', ITALIC),
+            ' 与 ', ('t', 'q', ITALIC), ' 待补录数据后求出。',
         ]
     rb.para(abs_segs)
     rb.para([{'text': '关键词 ', 'bold': True},
@@ -214,12 +241,14 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     # ================================================================ 1 引言
     rb.heading('1 引言', page_break_before=True)
     rb.para('该实验的实验目的、实验原理及实验方法如图1所示。')
+    _intro_ph = False
     if os.path.exists(INTRO_IMG):
         rb.figure(INTRO_IMG, caption='图1  实验目的、原理及方法', width_cm=11.0)
     else:
         for _ in range(INTRO_BLANK_LINES):
             rb.blank()
         rb.caption('图1  实验目的、原理及方法')
+        _intro_ph = True
 
     # ================================================================ 2 实验部分
     rb.heading('2 实验部分^{[1]}', page_break_before=True)
@@ -273,29 +302,44 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     log('写吊片法…')
     _sec_plate(rb, p, axis, png_plate_curve, png_plate_fit)
     log('写方法比较…')
-    _sec_compare(rb, analysis, png_qc)
+    _sec_compare(rb, analysis, png_qc, lite)
 
-    # ================================================================ 4 结果与讨论
-    rb.heading('4 结果与讨论')
-    _sec_results(rb, analysis)
-    _sec_discussion(rb, analysis)
-    _sec_conclusion(rb, analysis)
+    # ================================================================ 4 结果与结论/讨论
+    # 简写版（默认，绪论课第 39 页 pairing）：不单列「实验讨论」小节，
+    # 讨论压成 4.1 实验结果末尾一段，小节编号仍连续（4.1 → 4.2 结论），
+    # 表号图号不受版本影响；完整版保留 4.1/4.2/4.3 结构。
+    rb.heading('4 结果与结论' if lite else '4 结果与讨论')
+    _sec_results(rb, analysis, lite)
+    if not lite:
+        _sec_discussion(rb, analysis)
+    _sec_conclusion(rb, analysis, lite)
 
     # ================================================================ 参考文献
     rb.heading('参考文献')
     rb.para('[1] 北京大学化学学院物理化学实验教学组. 物理化学实验（2026年秋季试用）[M]. '
             '北京：北京大学化学与分子工程学院, 2026.', indent_chars=0)
-    rb.para('[2] 周祖康, 顾惕人, 马季铭. 胶体化学基础[M]. 北京：北京大学出版社, 1991.',
-            indent_chars=0)
-    rb.para('[3] 赵国玺. 表面活性剂物理化学（第2版）[M]. 北京：北京大学出版社, 1991.',
-            indent_chars=0)
-    rb.para('[4] 复旦大学. 物理化学实验（第2版）[M]. 北京：高等教育出版社, 1993.',
-            indent_chars=0)
-    rb.para('[5] Haynes W M. CRC Handbook of Chemistry and Physics[M]. 97th ed. '
+    rb.para('[2] Haynes W M. CRC Handbook of Chemistry and Physics[M]. 97th ed. '
             'Boca Raton, FL: CRC Press, 2016: 6-5.', indent_chars=0)
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
+    if _intro_ph:
+        log('图1 为预留框（贴图预览），正式提交前请贴入预习报告照片（或把照片放到 assets/引言图.jpg）')
     return out_path
 
 
@@ -567,7 +611,7 @@ def _sec_bubble(rb, m, axis, png_curve, png_fit):
         '其中纯水在 %.2f ℃ 的表面张力 ' % m['temperature'],
         ('t', 'γ_{w}', ITALIC), ' = %.2f mN·m^{-1}。'
         % m['gamma_water'],
-        '该值取自 CRC 手册表 6-5^{[5]}（IAPWS 认可值），与纯水高度差 ',
+        '该值取自 CRC 手册表 6-5^{[2]}（IAPWS 认可值），与纯水高度差 ',
         ('t', 'Δh_{w}', ITALIC),
         ' 在同一温度下测定。各溶液的表面张力计算结果列于表4。',
     ])
@@ -648,7 +692,7 @@ def _sec_plate(rb, m, axis, png_curve, png_fit):
                      % (signed, pct, side, side))
         rb.para([
             '纯水的吊片法读数为 ', pm(m['water']['mean'], m['water']['sigma']),
-            ' mN·m^{-1}；CRC 手册表 6-5^{[5]} 在 %.1f ℃ 给出 %.2f mN·m^{-1}，'
+            ' mN·m^{-1}；CRC 手册表 6-5^{[2]} 在 %.1f ℃ 给出 %.2f mN·m^{-1}，'
             % (m['temperature'], ref),
             judge,
         ])
@@ -679,7 +723,7 @@ def _sec_plate(rb, m, axis, png_curve, png_fit):
 
 
 # ---------------------------------------------------------------- 3.3 比较
-def _sec_compare(rb, analysis, png_qc):
+def _sec_compare(rb, analysis, png_qc, lite=False):
     b = analysis['bubble']
     p = analysis['plate']
     rb.heading('3.3 两种方法的比较', 2)
@@ -709,14 +753,16 @@ def _sec_compare(rb, analysis, png_qc):
         ' %s约 %s%%，' % (g_word, pct(abs(comp['rel_gamma']))),
         ('t', 'q', ITALIC), ' %s约 %s%%。' % (q_word, pct(abs(comp['rel_q']))),
         '两种方法给出的饱和吸附量并不一致，说明其中至少一种方法存在系统偏差；'
-        '这一点将在 4.2 节讨论。',
+        + ('这一点将在 4.1 节末段简要讨论。' if lite else '这一点将在 4.2 节讨论。'),
     ])
 
 
-# ---------------------------------------------------------------- 4 讨论
-def _sec_results(rb, analysis):
+# ---------------------------------------------------------------- 4 结果/讨论/结论
+def _sec_results(rb, analysis, lite=False):
     b = analysis['bubble']
     p = analysis['plate']
+    comp = analysis.get('comparison') or {}
+    both = np.isfinite(b['gamma_inf']) and np.isfinite(p['gamma_inf'])
     rb.heading('4.1 实验结果', 2)
     segs = [
         '本实验用两种方法测定了%s水溶液的表面张力。'
@@ -724,138 +770,170 @@ def _sec_results(rb, analysis):
     ]
     if np.isfinite(b['gamma_inf']):
         segs += [
-            '最大气泡压力法得到 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
+            '最大气泡压力法得 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
             sci_pm(b['gamma_inf'], b['sigma_gamma_inf']),
             ' mol·m^{-2}，', ('t', 'q', ITALIC), ' = ',
-            pm(b['q'], b['sigma_q']), ' nm^{2}；',
+            pm(b['q'], b['sigma_q']), ' nm^{2}',
+            '；' if np.isfinite(p['gamma_inf']) else '。',
         ]
     if np.isfinite(p['gamma_inf']):
         segs += [
-            '吊片法得到 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
+            '吊片法得 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
             sci_pm(p['gamma_inf'], p['sigma_gamma_inf']),
             ' mol·m^{-2}，', ('t', 'q', ITALIC), ' = ',
             pm(p['q'], p['sigma_q']), ' nm^{2}。',
         ]
+    if b['fit'] and p['fit']:
+        segs += [
+            '两法线性拟合 ', ('t', 'R^{2}', ITALIC), ' 分别为 %s 和 %s'
+            % (k(b['fit']['r2'], 4), k(p['fit']['r2'], 4)),
+            ('，但饱和吸附量相差约 %s%%。' % pct(abs(comp['rel_gamma'])))
+            if comp else '。',
+        ]
     q_lit = analysis['q_literature']
-    closer = '最大气泡压力法' if abs(b['q'] - q_lit) <= abs(p['q'] - q_lit) else '吊片法'
-    segs += [
-        '两种方法的线性区拟合 ', ('t', 'R^{2}', ITALIC),
-        ' 分别为 %s 和 %s，线性关系都很好；但饱和吸附量相差约 %s%%。'
-        % (k(b['fit']['r2'], 4) if b['fit'] else '—',
-           k(p['fit']['r2'], 4) if p['fit'] else '—',
-           pct(abs(analysis['comparison']['rel_gamma']))
-           if analysis.get('comparison') else '—'),
-        '与%s分子截面积的文献值（约 %.2f nm^{2}）相比，%s的 '
-        % (analysis.get('solute_name', '正丁醇'), q_lit, closer),
-        ('t', 'q', ITALIC), ' 更接近。',
-    ]
+    if np.isfinite(b['q']) and np.isfinite(p['q']):
+        closer = ('最大气泡压力法'
+                  if abs(b['q'] - q_lit) <= abs(p['q'] - q_lit) else '吊片法')
+        segs += [
+            '与%s分子截面积文献值（约 %.2f nm^{2}）相比，'
+            % (analysis.get('solute_name', '正丁醇'), q_lit),
+            ('t', 'q', ITALIC), ' 以%s更接近。' % closer,
+        ]
     rb.para(segs)
-    rb.para([
-        '从 ', ('t', 'q_{c}', ITALIC), '–', ('t', 'c', ITALIC),
-        ' 图（图6）可以看到，随着浓度增大，', ('t', 'q_{c}', ITALIC),
-        ' 逐渐减小，即表面上原有的溶质分子所占的面积不能忽略；'
-        '两种方法的 ', ('t', 'q_{c}', ITALIC),
-        ' 之差随浓度增大而略有变化，说明浓度修正本身并不能消除两种方法之间的系统偏差。',
-    ])
+    # 「图6」只在 3.3 节真的插入 qc_compare 图（两法 Γ∞ 均可得）时才存在；
+    # 否则不写这段，不留悬空引用。
+    if both:
+        rb.para([
+            '由图6可见，浓度增大时 ', ('t', 'q_{c}', ITALIC),
+            ' 减小，表面原有溶质分子所占面积不可忽略；'
+            '浓度修正不能消除两法间的系统偏差。',
+        ])
+    if lite:
+        # 简写版不单列「实验讨论」小节（绪论课第 39 页，讨论部分按满分计），
+        # 讨论压成 4.1 末尾这一段。
+        parts = []
+        if comp:
+            parts.append(
+                '系统偏差主要源于测量路径：气泡法在气泡形成的数秒内读数，'
+                '鼓泡过快时溶质来不及扩散到新生界面，测得偏高的动态表面张力；'
+                '吊片法在静止液面上读数，对白金板清洗与润湿状态敏感。')
+        else:
+            parts.append(
+                '本次仅一侧录入了可比较的数据，暂不作两法定量比较。')
+        parts.append(
+            '两法测量温度分别为 %.2f ℃ 与 %.1f ℃，'
+            '温度差同样贡献偏差；气泡法误差以压力计读数为主，'
+            '吊片法以平行读数分散为主。'
+            % (b['temperature'], p['temperature']))
+        rb.para(parts)
 
 
 def _sec_discussion(rb, analysis):
+    # 仅完整版走这里（简写版的讨论已压成 4.1 末段）。
     b = analysis['bubble']
     p = analysis['plate']
+    comp = analysis.get('comparison') or {}
     rb.heading('4.2 实验讨论', 2)
     rb.heading('4.2.1 两种方法的系统偏差', 3)
-    comp = analysis.get('comparison') or {}
-    g_word = '低' if comp.get('rel_gamma', 0) < 0 else '高'
-    q_word = '高' if comp.get('rel_q', 0) > 0 else '低'
+    if comp:
+        g_word = '低' if comp['rel_gamma'] < 0 else '高'
+        q_word = '高' if comp['rel_q'] > 0 else '低'
+        rb.para([
+            '两法给出的 ', ('t', 'Γ_{∞}', ITALIC),
+            ' 相差约 %s%%，吊片法 ' % pct(abs(comp['rel_gamma'])),
+            ('t', 'Γ_{∞}', ITALIC), ' %s、' % g_word,
+            ('t', 'q', ITALIC), ' %s。' % q_word,
+            '差异源于测量路径：气泡法在气泡形成的数秒内读数、界面不断更新，'
+            '鼓泡过快时溶质来不及扩散到新生界面，测得偏高的动态表面张力，'
+            '改变高浓度区斜率；吊片法在静止液面上待读数稳定。',
+        ])
+    else:
+        rb.para('最大气泡压力法或吊片法一侧的数据未录入，暂不作两法定量比较，'
+                '以下只讨论影响结果的测量条件。')
     rb.para([
-        '最大气泡压力法与吊片法给出的 ', ('t', 'Γ_{∞}', ITALIC),
-        ' 相差约 %s%%，其中吊片法的 ' % pct(abs(comp.get('rel_gamma', 0))),
-        ('t', 'Γ_{∞}', ITALIC), ' %s、' % g_word,
-        ('t', 'q', ITALIC), ' %s。' % q_word,
-        '两种方法测量的都是平衡表面张力，但达到平衡的路径不同：'
-        '最大气泡压力法在气泡形成的几秒内读取最大压力差，'
-        '界面在测量过程中不断更新；吊片法则是在静止液面上等待读数稳定。',
-        ('如果气泡产生过快，溶液中的%s分子来不及扩散到新生成的气液界面，'
-         % analysis.get('solute_name', '正丁醇'))
-        + '测得的将是偏高的动态表面张力，从而影响高浓度区的斜率。',
-    ])
-    rb.para([
-        '另一方面，两种方法的测量温度不同（%.2f ℃ 与 %.1f ℃）。'
+        '两法测量温度亦不同（%.2f ℃ 与 %.1f ℃），'
         % (b['temperature'], p['temperature']),
-        '表面张力随温度升高而降低，吸附量也随温度变化；'
-        '严格比较两种方法时应控制在同一温度。'
-        '此外，吊片法要求白金板与液体完全润湿（接触角为零），'
-        '若白金板表面被有机物污染或未完全浸入液面，读数会明显偏低，'
-        '从而改变 ', ('t', 'γ', ITALIC), ('t', '–', {}),
-        ('t', _axis_label(b['axis']), ITALIC), ' 曲线的斜率。',
+        '表面张力随温度升高而降低，严格比较须同温；'
+        '白金板被有机物污染或未完全浸入液面会使吊片读数偏低，'
+        '改变 ', ('t', 'γ', ITALIC), ('t', '–', {}),
+        ('t', _axis_label(b['axis']), ITALIC), ' 斜率。',
     ])
     rb.heading('4.2.2 误差来源', 3)
-    rb.para([
-        '最大气泡压力法的主要误差来源是压力计读数。单次读数的标准不确定度取 ',
+    sd = [float(r['sigma_dh']) for r in b['rows']
+          if r.get('sigma_dh') is not None
+          and np.isfinite(float(r['sigma_dh']))]
+    rel = [abs(float(r['sigma_gamma']) / r['gamma']) * 100.0
+           for r in b['rows']
+           if r.get('gamma') and np.isfinite(float(r['gamma']))
+           and r.get('sigma_gamma') is not None
+           and np.isfinite(float(r['sigma_gamma']))]
+    segs = [
+        '气泡法误差以压力计读数为主：单次读数标准不确定度取 ',
         '%.2f cm，%s与零点差合成，'
         % (b['sigma_read'],
            '只测一次、直接' if int(b.get('repeat_n', 3) or 3) == 1
            else '%s次平均后再' % cn_num(b.get('repeat_n', 3))),
-        '得到的 ', ('t', 'σ_{Δh}', ITALIC),
-        ' 约为 0.04 cm；由此引起的 ', ('t', 'γ', ITALIC),
-        ' 的相对不确定度约为 0.5%。毛细管尖端的浸入深度、气泡产生速度、'
-        '恒温槽温度波动以及溶液配制误差都会影响结果，其中气泡速度的影响最大。',
-    ])
+    ]
+    if sd and rel:
+        segs += [
+            '得 ', ('t', 'σ_{Δh}', ITALIC),
+            ' 中位值约 %s cm，' % k(float(np.median(sd)), 2),
+            ('t', 'γ', ITALIC), ' 相对不确定度约 %s%%；'
+            % k(float(np.median(rel)), 1),
+        ]
+    else:
+        segs += ['录入的点不足以给出读数散布，', ('t', 'σ', ITALIC),
+                 ' 只含仪器读数误差；']
+    segs.append('浸入深度、鼓泡速度、恒温波动与配液误差亦有影响，'
+                '其中鼓泡速度最大。')
+    rb.para(segs)
     outside, inside = _unfit_split(p)
     if inside:
-        excl_seg = ('其中线性区内 %s mol·dm^{-3} 的数据点明显偏离趋势线，'
-                    '按离群点处理；是否删除该点会改变拟合斜率，'
-                    '因此图4把未参与拟合的点画成空心圆。'
+        excl_seg = ('线性区内 %s mol·dm^{-3} 明显偏离趋势线，按离群点处理，'
+                    '取舍会改变拟合斜率（图4空心圆）。'
                     % '、'.join(_c(c) for c in inside))
     elif outside:
-        excl_seg = ('选定高浓度线性区之外的 %s mol·dm^{-3} 未参与拟合，'
-                    '但它们本身并不是离群点。'
-                    % '、'.join(_c(c) for c in outside))
+        excl_seg = ('选定线性区之外的 %s mol·dm^{-3} 未参与拟合，'
+                    '但本身并非离群点。' % '、'.join(_c(c) for c in outside))
     else:
         excl_seg = '本次所有数据点都参与了拟合。'
     rb.para([
-        ('吊片法只做了单次测量，本组数据给不出读数重复性；'
-         '同批平行测量的经验是同一浓度多次读数的极差可达 1~2 mN·m^{-1}，'
-         '明显大于仪器允差。' if int(p.get('repeat_n', 3) or 3) == 1 else
-         '吊片法的误差主要来自平行测量的分散：同一浓度%s次读数的极差可达 1~2 mN·m^{-1}，'
-         '明显大于仪器允差。' % cn_num(p.get('repeat_n', 3))),
-        '这可能与白金板清洗/灼烧不充分、液面蒸发、'
-        '环境振动以及读数尚未完全稳定有关。',
+        ('吊片法只做了单次测量，给不出读数重复性，'
+         '同批平行测量的经验是极差可达 1~2 mN·m^{-1}，大于仪器允差。'
+         if int(p.get('repeat_n', 3) or 3) == 1 else
+         '吊片法误差来自平行读数的分散：%s次读数极差可达 '
+         '1~2 mN·m^{-1}，大于仪器允差。' % cn_num(p.get('repeat_n', 3))),
+        '与白金板清洗/灼烧、液面蒸发及环境振动有关。',
         excl_seg,
     ])
     rb.heading('4.2.3 实验改进', 3)
-    rb.para('（1）两种方法在同一恒温条件下测量，并在报告中记录每次测量的实际温度；'
-            '（2）最大气泡压力法适当降低鼓泡速度（气泡周期大于 8 s），'
-            '每个浓度多测几次并取平均；（3）吊片法测量前充分清洗和灼烧白金板，'
-            '每个样品至少平行测量三次，读数稳定后再记录；'
-            '（4）增加浓度点、特别是线性区附近的点，以减少选点对斜率的影响；'
-            '（5）用同一批配制的溶液完成两种方法的测量，避免浓度误差混入方法比较。')
+    rb.para('（1）两法在同一恒温条件下测量并记录实际温度；（2）气泡法放慢鼓泡'
+            '（气泡周期大于 8 s）、多点取平均，吊片法充分清洗灼烧白金板并待读数'
+            '稳定；（3）用同一批溶液完成两法测量，适当加密线性区浓度点，'
+            '减少配液与选点误差。')
 
 
-def _sec_conclusion(rb, analysis):
+def _sec_conclusion(rb, analysis, lite=False):
     b = analysis['bubble']
     p = analysis['plate']
-    rb.heading('4.3 实验结论', 2)
-    segs = ['本实验用最大气泡压力法和吊片法测定了%s水溶液的表面张力。'
-            % analysis.get('solute_name', '正丁醇')]
-    if np.isfinite(b['gamma_inf']):
-        segs += [
-            '最大气泡压力法得到饱和吸附量 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
-            sci_pm(b['gamma_inf'], b['sigma_gamma_inf']),
-            ' mol·m^{-2}，分子面积 ', ('t', 'q', ITALIC), ' = ',
-            pm(b['q'], b['sigma_q']), ' nm^{2}；',
-        ]
-    if np.isfinite(p['gamma_inf']):
-        segs += [
-            '吊片法得到 ', ('t', 'Γ_{∞}', ITALIC), ' = ',
-            sci_pm(p['gamma_inf'], p['sigma_gamma_inf']),
-            ' mol·m^{-2}，', ('t', 'q', ITALIC), ' = ',
-            pm(p['q'], p['sigma_q']), ' nm^{2}。',
-        ]
-    segs += [
-        '两种方法的线性区拟合都很好，但结果存在系统偏差，'
-        '主要与动态表面张力、测量温度和吊片润湿状态有关。'
-        '作浓度修正后，线性区各溶液的 ', ('t', 'q_{c}', ITALIC),
-        ' 随浓度增大而减小，说明浓溶液表面原有的溶质分子不可忽略。',
+    comp = analysis.get('comparison') or {}
+    rb.heading('4.2 实验结论' if lite else '4.3 实验结论', 2)
+    has_any = np.isfinite(b['gamma_inf']) or np.isfinite(p['gamma_inf'])
+    segs = [
+        '本实验用最大气泡压力法和吊片法测定了%s水溶液的表面张力'
+        % analysis.get('solute_name', '正丁醇'),
+        '，求得各自的饱和吸附量与分子面积（见 4.1 节）。'
+        if has_any else
+        '；本次录入数据未能完成线性区拟合，暂不给出饱和吸附量与分子面积。',
     ]
+    if comp:
+        segs += [
+            '两法结果存在系统偏差，主要与动态表面张力、测量温度'
+            '和吊片润湿状态有关。',
+        ]
+    if comp and (b['qc_rows'] or p['qc_rows']):
+        segs += [
+            '作浓度修正后 ', ('t', 'q_{c}', ITALIC),
+            ' 随浓度增大而减小，浓溶液表面原有的溶质分子不可忽略。',
+        ]
     rb.para(segs)

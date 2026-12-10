@@ -63,6 +63,7 @@ th{background:#f7f8fa;color:var(--sub);font-weight:600}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);background:#111827;color:#fff;
   padding:9px 16px;border-radius:8px;font-size:13px;opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:80vw}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast.warn{background:var(--warn);font-weight:600}
 /* 共享文件选择组件（_core/web_files.js → /static/files.js）的样式 */
 .filebox{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
 .filebox-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
@@ -173,6 +174,8 @@ th{background:#f7f8fa;color:var(--sub);font-weight:600}
           <option value="full">完整版（含 4 结果与讨论全部小节，默认）</option>
           <option value="lite">简写版（不单列讨论，讨论部分按满分计）</option>
         </select>
+        <p class="hint" style="margin:4px 0 0">第一轮=简写版、第二轮=完整版；
+          偶极矩与磁化率两实验一简一全（绪论课第 39 页）。</p>
       </div>
       <p class="hint">姓名/学号也可以由入口页「个人档案」统一填写；这里「存为默认」只影响本模块。</p>
     </section>

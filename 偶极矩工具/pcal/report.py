@@ -32,6 +32,7 @@ from docx.shared import Cm
 from . import dipole
 from . import plotting
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import k, val, unc, pm, pct, sci, sci_pm
 
 ITALIC = {'italic': True}
@@ -114,6 +115,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if progress:
             progress(msg)
 
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
+
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     r = analysis
     title = str(cfg.get('report_title') or TITLE)
@@ -161,14 +167,9 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     log('撰写摘要…')
     rb.para([
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验通过测定不同浓度正丁醇在环己烷溶液中的介电常数（桥法测电容换算）'
-        '和密度（DE45 型数字密度计测量），结合 Hedestrand 经验公式外推得总摩尔'
-        '极化度 ', ('t', 'P₂^{∞}', ITALIC), ' = ',
-        sci_pm(r['P_inf'] * 1e-6, r['s_P'] * 1e-6), ' m^{3}·mol^{-1}。'
-        '再由折射率和密度求得摩尔折射度 ', ('t', 'R', ITALIC), ' = ',
-        sci_pm(r['R_molar'] * 1e-6, r['s_R'] * 1e-6),
-        ' m^{3}·mol^{-1} 作为电子极化度，进而计算转向极化度并得到偶极矩 ',
-        ('t', 'μ', ITALIC), ' = (%s) D，与文献值 %.2f D 一致，表明测量准确可靠。'
+        '本实验以环己烷为溶剂，测定稀溶液的介电常数与密度并线性外推，'
+        '测得正丁醇的偶极矩 ', ('t', 'μ', ITALIC), ' = (%s) D，'
+        '与文献值 %.2f D 在误差范围内相符。'
         % (pm(r['mu'], r['s_mu']), r['lit_mu']),
     ])
     rb.para([{'text': '关键词 ', 'bold': True},
@@ -184,6 +185,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         for _ in range(INTRO_BLANK_LINES):
             rb.blank()
         rb.caption('图1  实验目的、原理及方法')
+        log('⚠ 图1 为预留框：提交前请贴入预习报告照片'
+            '（或把照片放到 assets/引言图.jpg）')
 
     # ================================================================ 2 实验部分
     rb.heading('2 实验部分^{[1]}', page_break_before=True)
@@ -260,6 +263,21 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
     return out_path
 
 
@@ -291,12 +309,11 @@ def _sec_lite(rb, r):
              '、', ('t', 'ρ', ITALIC), '–', ('t', 'x', ITALIC),
              ' 两条拟合直线的斜率传递而来，归根结底取决于电容的测量精度；'
              '温度波动与摩尔原子极化度的忽略影响较小。'
-             '本次各量均按简写版要求从简处理，'
-             '未逐项展开误差传播与两种方法的比较。'])
+             '本节未逐项展开误差传播与两种测量方法的比较。'])
     rb.heading('4.2 实验结论', 2)
     rb.para(['本实验用稀溶液法测得正丁醇的偶极矩 ', ('t', 'μ', ITALIC),
-             ' = (%s) D，与文献值一致，说明以环己烷为溶剂、'
-             '用介电常数外推求摩尔转向极化度的方法是可靠的。'
+             ' = (%s) D，与文献值在误差范围内相符，'
+             '说明以环己烷为溶剂、用介电常数外推求摩尔转向极化度的方法可行。'
              % pm(r['mu'], r['s_mu'])])
 
 
@@ -351,23 +368,65 @@ def _sec_x(rb, r):
 def _sec_eps(rb, r, png_eps):
     rb.heading('3.2 介电常数的数据处理', 2)
     rb.heading('3.2.1 电容测量结果', 3)
-    rb.para(["电容测量的原始数据如表2所示，每组溶液平行测量两次"
-             "（两次结果相同，取平均值参与后续计算）。其中 ",
-             ('t', "C'_{空}", ITALIC), ' 为每组测量结束、将电容池吹干后的'
-             '测量值。'])
-    rows = [[
-        '环己烷',
-        k(r['c_empty'], 2), k(r['c_empty'], 2),
-        k(r['c_cyc'], 2), k(r['c_cyc'], 2),
-    ]]
-    for s in _filled_sols(r):
-        c = s['c_mean']
-        rows.append([str(s['no']), k(r['c_empty'], 2), k(r['c_empty'], 2),
-                     k(c, 2), k(c, 2)])
-    rb.caption('表2  各溶液电容测量原始数据')
-    rb.table(['编号', "C'_{空} / pF", "C'_{空} / pF",
-              "C'_{样} / pF", "C'_{样} / pF"], rows,
-             widths_cm=[2.0, 2.9, 2.9, 2.9, 2.9], keep_together=True)
+    # 与 3.3.1 的表4同口径：server 导出报告时会把原始平行读数挂在
+    # analysis['inputs'] 上（exportdata.attach）。拿得到就按行印两次原始
+    # 读数（示例数据里 7.08/7.07 这类两读并不相同，旧版把同一个均值印两遍
+    # 还声称「两次结果相同」，与数据不符）；拿不到 inputs（run.py --test
+    # 等直接调 analyze 的路径）就退回单列平均值表，正文不声称两列是两次
+    # 读数——绝不凭模板虚构。
+    inp = r.get('inputs') or {}
+    inp_sols = inp.get('solutions') or []
+    sols = _filled_sols(r)
+    c_readings = {}
+    for s in sols:
+        i = int(s.get('no', 1)) - 1
+        c_readings[s.get('no')] = _rho_readings(
+            (inp_sols[i].get('c_sample') if 0 <= i < len(inp_sols) else None))
+    cyc_c = _rho_readings((inp.get('cyclo') or {}).get('c_sample'))
+    empty_c = _rho_readings(inp.get('c_empty'))
+    nrep = max([len(v) for v in list(c_readings.values())
+                + [cyc_c, empty_c]] + [1])
+
+    def _cells(vals):
+        v = list(vals or [])
+        v += [None] * (nrep - len(v))
+        return [k(x, 2) if x is not None else '—' for x in v[:nrep]]
+
+    if nrep <= 1:
+        rb.para(["电容测量的结果如表2所示，表中列出参与后续计算的空池电容与"
+                 "溶液电容的平均值。其中 ",
+                 ('t', "C'_{空}", ITALIC), ' 为每组测量结束、将电容池吹干后的'
+                 '测量值。'])
+        rows = [['环己烷', k(r['c_empty'], 2), k(r['c_cyc'], 2)]]
+        for s in sols:
+            rows.append([str(s['no']), k(r['c_empty'], 2), k(s['c_mean'], 2)])
+        rb.caption('表2  电容测量结果（平均值）')
+        rb.table(['编号', "C'_{空}（平均） / pF", "C'_{样}（平均） / pF"], rows,
+                 widths_cm=[2.4, 3.6, 3.6], keep_together=True)
+    else:
+        n_blank = sum(1 for v in list(c_readings.values()) + [cyc_c, empty_c]
+                      if len(v) < nrep)
+        rb.para(["电容测量的原始数据如表2所示，每组平行测量 %d 次，取平均值"
+                 "参与后续计算%s。其中 " % (nrep, '（未读满的格子以“—”表示）'
+                 if n_blank else ''),
+                 ('t', "C'_{空}", ITALIC), ' 为每组测量结束、将电容池吹干后的'
+                 '读数。'])
+        empty_cells = _cells(empty_c)
+        rows = [['环己烷'] + empty_cells + _cells(cyc_c)]
+        for s in sols:
+            rows.append([str(s['no'])] + empty_cells
+                        + _cells(c_readings.get(s['no'])))
+        rb.caption('表2  各溶液电容测量原始数据')
+        if nrep == 2:
+            heads = ['编号', "C'_{空} / pF", "C'_{空} / pF",
+                     "C'_{样} / pF", "C'_{样} / pF"]
+        else:
+            heads = (['编号']
+                     + ["C'_{空%d} / pF" % (j + 1) for j in range(nrep)]
+                     + ["C'_{样%d} / pF" % (j + 1) for j in range(nrep)])
+        w = 2.9 if nrep <= 2 else max(2.0, 11.6 / (2 * nrep))
+        rb.table(heads, rows, widths_cm=[2.0] + [w] * (2 * nrep),
+                 keep_together=True)
 
     rb.heading('3.2.2 介电常数的计算', 3)
     # 「见 4.1.2」是完整版才有的小节，简写版不能引用（同 3.4.2 末尾那句一样）。
@@ -417,7 +476,7 @@ def _sec_eps(rb, r, png_eps):
 
 # ---------------------------------------------------------------- 3.3 密度
 def _rho_readings(v):
-    """把一组密度读数取成列表：None → []；标量（旧数据）→ 长度 1 的列表。"""
+    """把一组平行读数取成列表（密度/电容通用）：None → []；标量（旧数据）→ 长度 1 的列表。"""
     if v is None:
         return []
     return list(v) if isinstance(v, (list, tuple)) else [v]
@@ -557,16 +616,45 @@ def _sec_mu(rb, r):
                 r'\times\frac{1}{ρ_{1}})^{2}+(\frac{1}{(ε_{1}+2)^{2}}'
                 r'\times\frac{σ_{ρ_{1}}}{ρ_{1}^{2}})^{2}}'
                 r'=%s\ cm^{3}\cdot mol^{-1}' % uC)
-    rb.para([('t', 'P₂^{∞}', ITALIC), ' 及其不确定度的计算公式如下：'],
+    rb.para([('t', 'P₂^{∞}', ITALIC), ' 的计算公式与代入结果如下：'],
             keep_next=True)
     rb.equation(r'P₂^{∞}=A(M_{2}-bB)+aC=%s\times(%s-%s\times%s)'
                 r'+%s\times%s=%s\ cm^{3}\cdot mol^{-1}'
                 r'=%s\times10^{-5}\ m^{3}\cdot mol^{-1}'
                 % (vA, k(r['M2'], 3), vb, vB, va, vC, k(r['P_inf'], 2),
                    k(r['P_inf'] / 10.0, 3)))
-    rb.equation(r'σ_{P₂^{∞}}=\sqrt{((M_{2}-bB)σ_{A})^{2}+(ABσ_{b})^{2}'
-                r'+(Abσ_{B})^{2}+(Cσ_{a})^{2}+(aσ_{C})^{2}}'
-                r'=%s\ cm^{3}\cdot mol^{-1}' % unc(r['s_P']))
+    # σ_P 与内核 dipole._sigma_P 同口径：A、B、C 都是拟合量 ε₁、ρ₁ 的函数，
+    # 并不独立（A 与 C 对 ε₁ 的偏导符号相反），只能对 (ε₁, ρ₁, a, b)
+    # 作全微分、先把同源项合并再平方。若印成「σ_A、σ_B、σ_C 分开平方相加」
+    # 的版本，按式手算会把 ε₁ 的误差重复计入（示例数据下 σ_P 手算 2.75、
+    # 表6 的 a 行 0.47，均对不上正文的 2.7、0.10），审查口径要求公式与
+    # 数值一致，故这里改为全微传播形式。
+    rb.para(['式中 ', ('t', 'A', ITALIC), '、', ('t', 'B', ITALIC), '、',
+             ('t', 'C', ITALIC), ' 均由拟合量 ', ('t', 'ε_{1}', ITALIC), '、',
+             ('t', 'ρ_{1}', ITALIC), ' 算出，', ('t', 'σ_{A}', ITALIC), '、',
+             ('t', 'σ_{B}', ITALIC), '、', ('t', 'σ_{C}', ITALIC),
+             ' 彼此并不独立，故求 ', ('t', 'σ_{P₂^{∞}}', ITALIC),
+             ' 时须对相互独立的 ', ('t', 'ε_{1}', ITALIC), '、',
+             ('t', 'ρ_{1}', ITALIC), '、', ('t', 'a', ITALIC), '、',
+             ('t', 'b', ITALIC),
+             ' 作全微分，先把同一来源的偏导项合并、再平方相加；'
+             '若把上面各 ', ('t', 'σ', ITALIC),
+             ' 直接分开平方相加，同一份拟合误差会被重复计入而显著偏大。',
+             ('t', 'P₂^{∞}', ITALIC), ' 对这四个量的偏导为：'],
+            keep_next=True)
+    rb.equation(r'\frac{∂P₂^{∞}}{∂ε_{1}}=(M_{2}-bB)\frac{∂A}{∂ε_{1}}'
+                r'+a\frac{∂C}{∂ε_{1}}=\frac{3(M_{2}-bB)}{(ε_{1}+2)^{2}ρ_{1}}'
+                r'-\frac{6aM_{1}}{(ε_{1}+2)^{3}ρ_{1}}')
+    rb.equation(r'\frac{∂P₂^{∞}}{∂ρ_{1}}=(M_{2}-bB)\frac{∂A}{∂ρ_{1}}'
+                r'-Ab\frac{∂B}{∂ρ_{1}}+a\frac{∂C}{∂ρ_{1}}'
+                r'=-\frac{(ε_{1}-1)(M_{2}-bB)}{(ε_{1}+2)ρ_{1}^{2}}'
+                r'+\frac{AbM_{1}}{ρ_{1}^{2}}'
+                r'-\frac{3aM_{1}}{(ε_{1}+2)^{2}ρ_{1}^{2}}')
+    rb.equation(r'\frac{∂P₂^{∞}}{∂a}=C,\qquad'
+                r'\frac{∂P₂^{∞}}{∂b}=-AB')
+    rb.equation(r'σ_{P₂^{∞}}=\sqrt{(\frac{∂P₂^{∞}}{∂ε_{1}}σ_{ε_{1}})^{2}'
+                r'+(\frac{∂P₂^{∞}}{∂ρ_{1}}σ_{ρ_{1}})^{2}+(Cσ_{a})^{2}'
+                r'+(ABσ_{b})^{2}}=%s\ cm^{3}\cdot mol^{-1}' % unc(r['s_P']))
     rb.para([('t', 'P₂^{∞}', ITALIC), ' 的 SI 单位结果为 ',
              ('t', 'P₂^{∞}', ITALIC), ' = (%s)×10^{-5} m^{3}·mol^{-1}。'
              % pm(r['P_inf'] / 10.0, r['s_P'] / 10.0)])
@@ -607,29 +695,17 @@ def _sec_mu(rb, r):
 # ---------------------------------------------------------------- 4 讨论
 def _sec_error(rb, r):
     rb.heading('4.1 本次实验的主要误差来源', 2)
-    rb.heading('4.1.1 整体分析', 3)
-    rb.para(['虽然偶极矩的测定结果与文献值一致，但这只是准确度。对于精密度，'
-             '测量结果具有 ', ('t', 'σ_{μ}', ITALIC), ' = %s D 的不确定度'
-             % unc(r['s_mu']),
-             '（这里多保留一位，便于比较）。以下采用倒推法讨论不确定度的'
-             '主要贡献者。'])
-    rb.para(['直接参与 ', ('t', 'μ', ITALIC), ' 的物理量只有总摩尔极化度 ',
-             ('t', 'P₂^{∞}', ITALIC), '、摩尔折射度 ', ('t', 'R', ITALIC),
-             ' 和温度 ', ('t', 'T', ITALIC), '。其中温度不是主要的误差来源'
-             '（见 4.1.2），而 ', ('t', 'σ_{P₂^{∞}}', ITALIC),
-             '（%s cm^{3}·mol^{-1}）比 ' % unc(r['s_P']),
-             ('t', 'σ_{R}', ITALIC), '（%s cm^{3}·mol^{-1}）大两个数量级。'
-             % unc(r['s_R']),
-             '故在这三个物理量中，', ('t', 'P₂^{∞}', ITALIC),
-             ' 是绝对的主要贡献者。'])
-    rb.para(['接着分析总摩尔极化度。直接参与 ', ('t', 'P₂^{∞}', ITALIC),
-             ' 的是拟合得到的四个物理量 ', ('t', 'a', ITALIC), '、',
-             ('t', 'ε_{1}', ITALIC), '、', ('t', 'b', ITALIC), '、',
-             ('t', 'ρ_{1}', ITALIC), '。为了确定哪个物理量占主导，'
-             '将每个物理量的不确定度改为 0，所得的新的 ',
-             ('t', 'σ_{P₂^{∞}}', ITALIC), ' 如表6所示。'])
     cc = r['c_check']
     s_c_est = cc['sigma_c'] * r['s_a'] / cc['s_a']
+    rb.para(['精密度上，', ('t', 'σ_{P₂^{∞}}', ITALIC), '（%s cm^{3}·mol^{-1}）'
+             % unc(r['s_P']),
+             '比 ', ('t', 'σ_{R}', ITALIC), ' 大两个数量级，是 ',
+             ('t', 'σ_{μ}', ITALIC), ' 的主要来源；', ('t', 'T', ITALIC),
+             ' 影响小（见 4.1.2）。', ('t', 'P₂^{∞}', ITALIC),
+             ' 由拟合量 ', ('t', 'a', ITALIC), '、', ('t', 'ε_{1}', ITALIC),
+             '、', ('t', 'b', ITALIC), '、', ('t', 'ρ_{1}', ITALIC),
+             ' 决定；各量不确定度置零重算后 ', ('t', 'σ_{P₂^{∞}}', ITALIC),
+             ' 如表6：斜率 ', ('t', 'a', ITALIC), ' 绝对主导。'])
     rows = [
         [MATH('a'), k(r['contrib']['a'], 2)],
         [MATH('ε_{1}'), k(r['contrib']['eps1'], 2)],
@@ -639,84 +715,39 @@ def _sec_error(rb, r):
     rb.caption('表6  不确定度主要贡献者探究')
     rb.table(['物理量（不确定度改为 0）', 'σ_{P} / (cm^{3}·mol^{-1})'], rows,
              widths_cm=[6.0, 5.2], keep_together=True)
-    rb.para(['显而易见，本实验引入不确定度最大的步骤是介电常数-摩尔分数的'
-             '线性拟合，其中斜率 ', ('t', 'a', ITALIC),
-             ' 是绝对的主要贡献者。当然总摩尔极化度中忽略了摩尔原子极化度 ',
-             ('t', 'P_{A}', ITALIC), '，但这并不是主要的误差来源'
-             '（见 4.1.3）。'])
-    rb.para(['斜率 ', ('t', 'a', ITALIC), ' 的误差来源于拟合数据点的散射。'
-             '在没有操作失误的情况下，摩尔分数可以非常精确，故误差的主要来源'
-             '就是介电常数的测定误差，而介电常数的测定误差完全取决于电容的'
-             '测定误差。综上，本实验的主要误差来源是电容的测量。'
-             '不妨估计一下电容测量误差的影响：假设每个电容测量值有 %s pF 的'
-             '误差（' % k(cc['sigma_c'], 2), ('t', "σ_{C'}", ITALIC),
-             ' = %s pF），则：' % k(cc['sigma_c'], 2)], keep_next=True)
-    rb.equation(r"σ_{C_{分}}=σ_{C'}\times\sqrt{(1+\frac{1}{ε_{环}-1})^{2}"
-                r"+(\frac{1}{ε_{环}-1})^{2}}=%s\ pF" % k(cc['s_Cdist'], 3))
-    rb.equation(r"σ_{C₀}=σ_{C'}\times\sqrt{2\times(\frac{1}{ε_{环}-1})^{2}}"
-                r"=%s\ pF" % k(cc['s_C0'], 3))
-    rb.equation(r"σ_{ε}=\sqrt{(\frac{σ_{C'}}{C₀})^{2}+(\frac{σ_{C_{分}}}{C₀})^{2}"
-                r"+(\frac{(C'_{样}-C_{分})σ_{C₀}}{C₀^{2}})^{2}}=%s"
-                % k(cc['s_eps'], 3))
-    rb.para(["式中 ", ('t', "C'_{样}", ITALIC), ' 取 1 号溶液的值。'
-             '若每个介电常数 ', ('t', 'σ_{ε}', ITALIC), ' = %s，'
-             % k(cc['s_eps'], 3),
-             '则 5 组数据拟合斜率的不确定度为：'], keep_next=True)
-    rb.equation(r'σ_{a}=\frac{σ_{ε}}{\sqrt{S_{xx}}}=%s'
-                % k(cc['s_a'], 2))
-    rb.para(['其中 ', ('t', 'S_{xx}', ITALIC), ' = %s×10^{-3} 是摩尔分数的'
-             '离差平方和。这个值已经显著大于本次测量的 ' % k(r['eps_fit']['sxx'] * 1e3, 3),
-             ('t', 'σ_{a}', ITALIC), ' = %s。如果 ' % unc(r['s_a']),
-             ('t', 'σ_{a}', ITALIC), ' = %s，则会导致 ' % k(cc['s_a'], 2),
-             ('t', 'σ_{P₂^{∞}}', ITALIC), ' = %s cm^{3}·mol^{-1}、'
-             % k(cc['s_P'], 2),
-             ('t', 'σ_{μ}', ITALIC), ' = %s D，大约是现在的两倍。'
-             % k(cc['s_mu'], 3),
-             '观察发现 ', ('t', 'σ_{a}', ITALIC), ' 和 ', ('t', 'σ_{ε}', ITALIC),
-             ' 与电容的测量精度成正比：这一方面可以估测本次实验电容测量的'
-             '不确定度，大约为 ', ('t', "σ_{C'}", ITALIC), ' ≈ %s×%s÷%s = %s pF；'
-             % (k(cc['sigma_c'], 2), unc(r['s_a']), k(cc['s_a'], 2),
-                k(s_c_est, 3)),
-             '另一方面表明，如果有更高级的测量技术使电容测量的精度降为 '
-             '0.001 pF，则 ', ('t', 'σ_{a}', ITALIC),
-             ' 会变成约 %s，实验结果的不确定度会有显著提升。'
+    rb.para(['斜率 ', ('t', 'a', ITALIC), ' 的误差源于 ', ('t', 'ε', ITALIC),
+             ' 数据点的散射，而 ', ('t', 'ε', ITALIC),
+             ' 取决于电容测定，故主要误差来自电容测量。倒推：设每个读数有 ',
+             ('t', "σ_{C'}", ITALIC), ' = %s pF，误差传递得 '
+             % k(cc['sigma_c'], 2),
+             ('t', 'σ_{a}', ITALIC), ' ≈ %s，约为实测 %s 的两倍；反推本次'
+             '电容精度约 %s pF。若吹干、恒温使精度达 0.001 pF，'
+             % (k(cc['s_a'], 2), unc(r['s_a']), k(s_c_est, 3)),
+             ('t', 'σ_{a}', ITALIC), ' 可降至约 %s。'
              % k(cc['s_a'] * 0.1, 3)])
-    rb.para('综上，电容测量的细节（如溶剂是否吹干、是否恒温）是决定实验结果'
-            '好坏的关键，同时也说明提升电容的测量精度是改进实验的首要考虑因素。')
 
     rb.heading('4.1.2 温度不是主要的误差来源', 3)
     tc = r['T_check']
-    rb.para(['假设测量时温度有 ',
+    rb.para(['假设温度有保守的 ',
              ('t', 'σ', {'italic': True}), ('t', '_{T}', {}),     # 真下标，别写成裸 σ_T
-             ' = %.1f ℃ 的波动（已经相当保守），'
-             '则偶极矩不确定度的计算公式为：' % tc['sigma_T']], keep_next=True)
-    rb.equation(r'σ_{μ}=12.81\times\frac{1}{2}\times\sqrt{\frac{T}{P₂^{∞}-R}'
-                r'\times(σ_{P₂^{∞}}^{2}+σ_{R}^{2})'
-                r'+\frac{P₂^{∞}-R}{T}\timesσ_{T}^{2}}=%s\ D' % unc(tc['s_mu']))
-    rb.para('该结果与不考虑温度误差的不确定度十分接近，'
-            '故温度不是主要的误差来源。')
+             ' = %.1f ℃ 波动，重算得 ' % tc['sigma_T'],
+             ('t', 'σ_{μ}', ITALIC), ' = %s D，' % unc(tc['s_mu']),
+             '与不计温度时几乎一致，故温度非主要误差来源。'])
 
     rb.heading('4.1.3 对摩尔原子极化度的忽略不是主要的误差来源', 3)
     pa = r['P_atom']
     rb.para(['查阅教材^{[3]}，摩尔原子极化度 ', ('t', 'P_{A}', ITALIC),
-             ' 大约占总摩尔极化度的 %d%%。' % round(pa['frac'] * 100),
-             '对于本次实验 ', ('t', 'P₂^{∞}', ITALIC), ' = %s cm^{3}·mol^{-1}，'
-             % val(r['P_inf'], r['s_P']),
-             '该误差的贡献大约为 %s cm^{3}·mol^{-1}。' % k(pa['s_add'], 2),
-             '修正后的不确定度为：'], keep_next=True)
-    rb.equation(r'σ_{P₂^{∞}}=\sqrt{%s^{2}+%s^{2}}=%s\ cm^{3}\cdot mol^{-1}'
-                % (unc(r['s_P']), k(pa['s_add'], 2), k(pa['s_P_corr'], 2)))
-    rb.para(['由此计算出的 ', ('t', 'σ_{μ}', ITALIC), ' = %s D，'
-             % unc(pa['s_mu']),
-             '只影响到小数点后第 3 位，故对摩尔原子极化度的忽略不是主要的'
-             '误差来源。'])
+             ' 约占总摩尔极化度的 %d%%' % round(pa['frac'] * 100),
+             '（对本次 ', ('t', 'P₂^{∞}', ITALIC), ' 贡献约 %s '
+             % k(pa['s_add'], 2), ('t', 'cm^{3}·mol^{-1}', {}),
+             '）；修正后 ', ('t', 'σ_{μ}', ITALIC), ' = %s D，' % unc(pa['s_mu']),
+             '仅影响小数点后第 3 位，故该忽略非主要误差来源。'])
 
 
 def _sec_extrap(rb, r):
     rb.heading('4.2 直接测量法和外延法所得结果比较', 2)
-    rb.para('在数据处理的过程中发现了一个不正常的现象：介电常数和密度对摩尔'
-            '分数线性拟合后，外推得到的纯溶剂的介电常数和密度显著小于环己烷'
-            '的实测值，结果列于表7。')
+    rb.para(['外推得到的纯溶剂 ', ('t', 'ε_{1}', ITALIC), '、',
+             ('t', 'ρ_{1}', ITALIC), ' 显著小于环己烷实测值（表7）。'])
     rows = [
         [MATH('ε_{1}'), k(r['eps_cyc'], 3), val(r['eps1'], r['s_eps1'])],
         [MATH('ρ_{1}'), k(r['rho_cyc_measured'], 5),
@@ -725,54 +756,34 @@ def _sec_extrap(rb, r):
     rb.caption('表7  环己烷物理量实测值和外推值比较')
     rb.table(['物理量', '实测值', '外推值'], rows,
              widths_cm=[3.4, 3.4, 3.4], keep_together=True)
-    rb.para(['表中 ', ('t', 'ρ₁', ITALIC), ' 以 g·cm⁻³ 计。由于介电常数是理论计算得到的，'
-            '且密度的测量不太可能引入较大误差，故一定是外推值出了问题。'
-            '在实验操作没有显著问题的情况下，只能从实验原理的角度考虑原因：'
-            '本实验最重要的假设是稀溶液假设，所有的线性拟合只能在稀溶液条件'
-            '下进行。出现该现象是因为本实验选取的浓度范围（', ('t', 'x', ITALIC), ' ≈ 0.05~0.15）'
-            '已经超出了稀溶液。文献表明，实际的介电常数/密度-摩尔分数曲线是'
-            '一条 S 型曲线：开始斜率较低，中间较高，后来又较低。本实验的'
-            '5 个浓度属于中间段，线性还不错，但截距显著偏低。讲义不选更稀的'
-            '溶液，可能是因为更稀的溶液更容易在配制与挥发上引入较大的人为'
-            '误差；而选取中间段也能得到较精确的结果，增加了实验的鲁棒性，'
-            '但这种选取在理论上并不严谨，所以实验结果的准确度带有一定巧合。'])
-    rb.para('综上，第二个改进方向是：配制大量不同浓度（尤其低浓度）的溶液'
-            '绘制介电常数/密度-摩尔分数曲线，确认所选浓度是否属于稀溶液范围；'
-            '再在稀溶液范围内寻找兼顾理论严谨性与鲁棒性的浓度点。')
+    rb.para(['表中 ', ('t', 'ρ₁', ITALIC), ' 以 g·cm⁻³ 计，',
+             ('t', 'ε', ITALIC), ' 为理论值、', ('t', 'ρ', ITALIC),
+             ' 为直接测量，偏差只能出自外推本身：'
+             '本实验浓度范围（', ('t', 'x', ITALIC), ' ≈ 0.05~0.15）已超出'
+             '稀溶液假设。实际曲线呈 S 型，数据点落在中段陡坡处，'
+             '线性尚可但截距偏低；取更稀溶液则配制与挥发误差增大，'
+             '取中段鲁棒性好但不严谨，准确度带有巧合。'])
+    rb.para('改进之二：在更宽（尤其低）浓度范围绘线，确认稀溶液适用区间，'
+            '再选取兼顾严谨与鲁棒的浓度点。')
 
 
 def _sec_compare(rb):
     rb.heading('4.3 DE45 型数字密度计和比重瓶（管）的比较', 2)
-    rb.para('经过对 DE45 型数字密度计和比重瓶在实验结果和操作上的对比，'
-            '可以从以下方面进行比较。测量速度：密度计很快，几分钟即可测定'
-            '一个样品；比重瓶对操作要求较高且需测基准物质，耗时较长。'
-            '样品用量：密度计用量少，2 mL 已足够；比重瓶要充满整个瓶体，'
-            '用量较多。操作难度：密度计简单培训即可操作；比重瓶（管）'
-            '需要熟练技巧，操作细节（瓶内不能有气泡、液面对齐刻度）'
-            '对结果准确性影响极大。精度与准确度：密度计精度高、重复性好，'
-            '可达 0.00001 g·cm⁻³；比重瓶（管）准确度高，是基准方法之一，'
-            '但实际精度受限于天平精度和操作者水平。成本：密度计更贵，'
-            '且有清洗溶剂、干燥用气体的运行成本。')
-    rb.para('综上，需要大量测量溶液密度时（如绘制工作曲线）用密度计更方便；'
-            '对准确度有极高要求时（如标准物质的基准定值）则应使用比重瓶（管）。')
+    rb.para('密度计：测量快、省样（约 2 mL）、易操作，精度高'
+            '（0.00001 g·cm⁻³），但仪器昂贵；'
+            '比重瓶（管）：基准方法、准确度高，但耗时耗样，须无气泡、'
+            '液面对齐刻度，精度受天平与操作者限制。'
+            '批量测量宜用密度计，基准定值宜用比重瓶（管）。')
 
 
 def _sec_summary(rb, r):
     rb.heading('4.4 小结', 2)
-    rb.para(['本实验通过测量正丁醇的摩尔转向极化度，由其与偶极矩的关系测定'
-             '了正丁醇的偶极矩 ', ('t', 'μ', ITALIC), '。摩尔转向极化度由'
-             '总摩尔极化度 ', ('t', 'P₂^{∞}', ITALIC), ' 减去摩尔电子'
-             '极化度（即摩尔折射度 ', ('t', 'R', ITALIC), '）确定。'])
-    rb.para(['前者通过 Hedestrand 经验公式，以环己烷为溶剂，测量不同浓度'
-             '溶液的介电常数和密度确定：桥法测电容换算介电常数，'
-             'DE45 型密度计测密度，两条线性拟合外推得 ',
-             ('t', 'P₂^{∞}', ITALIC), ' = (%s)×10^{-5} m^{3}·mol^{-1}；'
-             % pm(r['P_inf'] / 10.0, r['s_P'] / 10.0),
-             '后者由折射率和密度算得 ', ('t', 'R', ITALIC), ' = (%s)×10^{-5} '
-             % pm(r['R_molar'] / 10.0, r['s_R'] / 10.0),
-             'm^{3}·mol^{-1}。最终测得正丁醇的偶极矩 ',
-             ('t', 'μ', ITALIC), ' = (%s) D，与文献值 %.2f D 一致。'
-             % (pm(r['mu'], r['s_mu']), r['lit_mu']),
-             '讨论部分表明，本实验的主要误差来源是电容的测量；改进方向有'
-             '两个方面：提高电容测量的精度以降低结果的不确定度，'
-             '以及探究更稀浓度的溶液是否还能得到相对准确的结果。'])
+    rb.para(['本实验测定稀溶液介电常数与密度，由外推 ',
+             ('t', 'P₂^{∞}', ITALIC), ' 减去摩尔折射度 ', ('t', 'R', ITALIC),
+             ' 得转向极化度，测得正丁醇偶极矩 ', ('t', 'μ', ITALIC),
+             ' = (%s) D，与文献值 %.2f D 在误差范围内相符。'
+             % (pm(r['mu'], r['s_mu']), r['lit_mu'])])
+    rb.para('主要误差来源为电容测量；改进方向是提高电容精度、'
+            '确认更稀浓度范围能否兼顾严谨与可靠。')
+
+

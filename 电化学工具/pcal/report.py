@@ -35,6 +35,7 @@ import numpy as np
 
 from . import plotting
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import pct, sci, sci_pm
 
 ITALIC = {'italic': True}
@@ -59,12 +60,80 @@ def fv(x, nd=3):
     return '%.*f' % (nd, float(x))
 
 
+# ------------------------------------------------- 峰电流–扫速控制方式判据
+# 结论句一律由表1数据动态生成（审查发现：旧的「i_pc ∝ v ⇒ 吸附控制」写死，
+# 与同报告表1 的 log-log 拟合指数相矛盾）。依据 Randles–Ševčík 方程，
+# 扩散控制 ξ=1/2、吸附控制 ξ=1（ξ = d ln i_pc / d ln v，用全部扫速点做
+# 最小二乘 log-log 拟合）。分档判据（正文 3.1.1 与 4.1 共用）：
+#   ξ ∈ IP_XI_ADS  → 吸附控制；ξ ∈ IP_XI_DIFF → 扩散控制；其余 → 介于两者之间。
+IP_XI_ADS = (0.85, 1.15)
+IP_XI_DIFF = (0.35, 0.65)
+
+
+def _ip_v_fit(table1):
+    """对表1的 (v, i_pc) 做 log-log 最小二乘拟合。
+
+    返回 (ξ, pairs)：ξ 为拟合斜率（可用点 <2 时为 None）；pairs 为相邻扫速
+    对 (v1, v2, ip1, ip2, ξ_局部)，非正/缺失数据点剔除。numpy 已是本模块
+    依赖（echem.py 的 Tafel 拟合同样用 np.polyfit），不另引依赖。
+    """
+    pts = []
+    for r in table1 or []:
+        v, ip = r.get('v'), r.get('ip')
+        try:
+            v, ip = float(v), float(ip)
+        except (TypeError, ValueError):
+            continue
+        if v > 0 and ip > 0 and np.isfinite(v) and np.isfinite(ip):
+            pts.append((v, ip))
+    pts.sort()
+    if len(pts) < 2:
+        return None, []
+    xi = float(np.polyfit(np.log([p[0] for p in pts]),
+                          np.log([p[1] for p in pts]), 1)[0])
+    pairs = [(v1, v2, ip1, ip2,
+              float(np.log(ip2 / ip1) / np.log(v2 / v1)))
+             for (v1, ip1), (v2, ip2) in zip(pts, pts[1:])]
+    return xi, pairs
+
+
+def _ip_v_sentence(xi):
+    """按 ξ 分档返回结论句的 para 片段（不含句末标点，数值随句印出）。"""
+    if xi is None:
+        return ['扫速点不足 2 个，无法作 log-log 拟合，暂不判定峰电流的控制方式']
+    if IP_XI_ADS[0] <= xi <= IP_XI_ADS[1]:
+        return [('t', 'ξ', ITALIC), ' = ', '%.2f' % xi, '，',
+                ('t', 'i_{pc}', ITALIC), ' 与 ', ('t', 'v', ITALIC),
+                ' 近似成正比，呈吸附控制特征']
+    if IP_XI_DIFF[0] <= xi <= IP_XI_DIFF[1]:
+        return [('t', 'ξ', ITALIC), ' = ', '%.2f' % xi, '，',
+                ('t', 'i_{pc}', ITALIC), ' 与 ', ('t', 'v^{1/2}', ITALIC),
+                ' 近似成正比，呈扩散控制特征']
+    return [('t', 'ξ', ITALIC), ' = ', '%.2f' % xi,
+            '，峰电流介于扩散与吸附控制之间']
+
+
+def _ip_v_band(xi):
+    if xi is None:
+        return 'na'
+    if IP_XI_ADS[0] <= xi <= IP_XI_ADS[1]:
+        return 'ads'
+    if IP_XI_DIFF[0] <= xi <= IP_XI_DIFF[1]:
+        return 'diff'
+    return 'mid'
+
+
 # ---------------------------------------------------------------- 主流程
 def build_report(analysis, cfg, out_path, plots_dir, template_path,
                  progress=None, cover_tail_blanks=0):
     def log(msg):
         if progress:
             progress(msg)
+
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
 
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     esa = analysis.esa
@@ -120,19 +189,16 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     fig_pow = save(plotting.make_dmfc_power_figure(analysis), 'fig10_power.png')
 
     # ================================================================ 摘要
+    # 绪论课第 30 页 ≤100 字：方法一句 + 1~2 个关键结果 + 一句结论。
+    # 电化学活性面积、起始电势等逐项结果正文 4.1 已列，摘要不再复述。
     log('撰写摘要…')
     rb.para([
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验通过循环伏安法研究了硫酸及甲醇溶液的电化学行为。在氮气饱和的硫酸中，'
-        '扫速增大使峰电流显著增大，基于 0.1 V·s⁻¹ 的 CV 曲线计算得到铂电极的'
-        '电化学活性面积为 ', fv(esa.get('area_mm2'), 2), ' mm²。'
-        '在氧气饱和条件下，搅拌增强仅显著影响低电势区电流，'
-        '按统一的差值判据确定 ORR 的起始还原电势为 ',
-        fv(orr.get('onset_red')), ' V（氧化支为 ', fv(orr.get('onset_ox')),
-        ' V）。在含甲醇的氮气饱和溶液中，测得 MOR 的起始氧化电势为 ',
-        fv(mor.get('onset')), ' V。结合 ORR 与 MOR 曲线，通过线性插值得到 '
-        'DMFC 单池的极化曲线与输出电压-输出功率曲线，最大输出功率为 ',
-        sci(d.get('P_max'), 2), ' W，对应输出电压 ', fv(d.get('E_at_Pmax')), ' V。',
+        '本实验用循环伏安法考察铂电极极化，由氧还原与甲醇氧化曲线'
+        '作出直接甲醇燃料电池的极化与功率曲线。',
+        '单池最大功率为 ', sci(d.get('P_max'), 2), ' W，对应输出电压 ',
+        fv(d.get('E_at_Pmax')), ' V。',
+        '活化过电势使输出电压远低于理论值。',
     ])
     rb.para([{'text': '关键词 ', 'bold': True},
              '循环伏安法；直接甲醇燃料电池；电化学活性面积；氧还原反应；甲醇氧化反应'])
@@ -147,6 +213,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         for _ in range(INTRO_BLANK_LINES):
             rb.blank()
         rb.caption('图1  实验目的、原理及方法')
+        log('⚠ 图1 为预留框：提交前请贴入预习报告照片'
+            '（或把照片放到 assets/引言图.jpg）')
 
     # ================================================================ 2 实验部分
     rb.heading('2 实验部分^{[1]}', page_break_before=True)
@@ -214,6 +282,21 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
     return out_path
 
 
@@ -295,15 +378,51 @@ def _sec_n2(rb, an, fig_n2, fig_esa):
         rows.append([fv(r['v'], 1), sci(r['ip'], 3)])
     rb.caption('表1  含氧物种脱附峰不同扫速下的峰电流')
     rb.table(['v / V·s⁻¹', 'i_{pc} / A'], rows, widths_cm=[5.0, 6.0])
-    rb.para([
-        '从表1数据可看出，低扫速下 ', ('t', 'i_{pc}', ITALIC), ' 与 ',
-        ('t', 'v', ITALIC), '（而不是 ', ('t', 'v^{1/2}', ITALIC), '）接近成正比：'
-        '0.2 V·s⁻¹ 与 0.1 V·s⁻¹ 的峰电流之比约为 2。回想 Randles–Ševčík '
-        '方程^{[2]}，当反应为扩散控制时 ', ('t', 'i_{pc}', ITALIC), ' 与 ',
-        ('t', 'v^{1/2}', ITALIC), ' 成正比，为吸附控制时与 ', ('t', 'v', ITALIC),
-        ' 成正比。定量结果从另一方面佐证了该峰是吸附峰而不是扩散峰；'
-        '最高扫速 0.5 V·s⁻¹ 下比值略偏离线性，可能与高扫速下吸附未达准平衡有关。',
-    ])
+    xi, pairs = _ip_v_fit(an.table1)
+    band = _ip_v_band(xi)
+    para_a = ['从表1数据可看出，', ('t', 'i_{pc}', ITALIC), ' 随 ',
+              ('t', 'v', ITALIC), ' 增大而增大']
+    if pairs:
+        v1, v2, ip1, ip2 = pairs[0][:4]
+        para_a += ['：扫速 ', fv(v2, 1), ' 与 ', fv(v1, 1),
+                   ' V·s⁻¹ 的峰电流之比为 ', '%.2f' % (ip2 / ip1),
+                   '（扫速比为 ', '%.2f' % (v2 / v1), '）']
+    if xi is not None:
+        para_a += ['。对 ', ('t', 'i_{pc}', ITALIC), '–', ('t', 'v', ITALIC),
+                   ' 作 log-log 线性拟合，斜率 ', ('t', 'ξ', ITALIC), ' = ',
+                   '%.2f' % xi, '，即 ', ('t', 'i_{pc}', ITALIC), ' ∝ ',
+                   ('t', 'v^{%.2f}' % xi, ITALIC), '。']
+    else:
+        para_a += ['。']
+    rb.para(para_a)
+    para_b = [
+        '回想 Randles–Ševčík 方程^{[2]}，当反应为扩散控制时 ',
+        ('t', 'i_{pc}', ITALIC), ' 与 ', ('t', 'v^{1/2}', ITALIC),
+        ' 成正比，为吸附控制时与 ', ('t', 'v', ITALIC), ' 成正比，对应 ',
+        ('t', 'ξ', ITALIC), ' 分别约为 1/2 与 1。本报告取 ',
+        ('t', 'ξ', ITALIC), ' ∈ ', '%.2f~%.2f' % IP_XI_ADS,
+        ' 判为吸附控制、', ('t', 'ξ', ITALIC), ' ∈ ',
+        '%.2f~%.2f' % IP_XI_DIFF, ' 判为扩散控制，其余情形判为介于两者之间。',
+    ]
+    if band == 'na':
+        para_b += ['本批数据中', *_ip_v_sentence(xi), '。']
+    else:
+        para_b += ['按此判据，', *_ip_v_sentence(xi), '。']
+        if band == 'ads':
+            para_b += ['定量结果从另一方面佐证了该峰是吸附峰而不是扩散峰。']
+        elif band == 'diff':
+            para_b += ['定量结果表明该峰电流主要受传质限制，'
+                       '而不是表面单层吸脱附控制。']
+        else:
+            para_b += ['该峰的电流响应兼具吸附与传质的贡献，'
+                       '不宜简单归入单一控制方式。']
+        if len(pairs) >= 2 and max(p[4] for p in pairs) \
+                - min(p[4] for p in pairs) > 0.15:
+            para_b += ['分段看，相邻扫速对的局部指数为 ',
+                       '、'.join('%.2f' % p[4] for p in pairs),
+                       '，段间存在偏离，可能与双电层基线的取法以及'
+                       '高扫速下电极过程未达准平衡有关。']
+    rb.para(para_b)
 
     rb.heading('3.1.2 铂电极的电化学活性面积', 3)
     rb.para('扫速为 0.1 V·s⁻¹ 时 CV 曲线最稳定，因此通过该曲线计算铂的'
@@ -345,7 +464,7 @@ def _sec_n2(rb, an, fig_n2, fig_esa):
             ' V，使整个氢脱附峰都被包含在积分区内。',
         ])
     rb.para([
-        '已知铂表面满单层氢脱附的电量为 2.1×10⁻⁴ C·cm⁻²，故电化学活性面积：',
+        '已知铂表面满单层氢脱附的电量为 2.1×10⁻⁴ C·cm⁻²^{[3]}，故电化学活性面积：',
     ])
     rb.equation(r'\mathrm{ESA}=\frac{%(Q)s}{2.1\times10^{-4}}=%(cm2)s\ \mathrm{cm}^{2}'
                 r'=%(mm2)s\ \mathrm{mm}^{2}'
@@ -553,12 +672,18 @@ def _sec_dmfc(rb, an, fig_curves, fig_pol, fig_pow):
 # ---------------------------------------------------------------- 4 结果与讨论
 def _sec_results(rb, an):
     esa, orr, mor, d = an.esa, an.orr, an.mor, an.dmfc or {}
+    xi, _ = _ip_v_fit(an.table1)
+    if xi is None:
+        iv_seg = ['可用扫速点不足，未作 log-log 拟合，峰电流的控制方式暂不判定']
+    else:
+        iv_seg = ['对 ', ('t', 'i_{pc}', ITALIC), '–', ('t', 'v', ITALIC),
+                  ' 的 log-log 拟合给出 ', *_ip_v_sentence(xi)]
     rb.heading('4.1 实验结果', 2)
     rb.para([
         '本实验在 N₂ 饱和的 0.05 mol·L⁻¹ 硫酸中测定了 0.5、0.2、0.1 V·s⁻¹ '
         '三个扫速的 CV 曲线：氢吸脱附峰位置基本不随扫速移动（可逆），'
         '含氧物种脱附峰随扫速增大略向负方向移动（不可逆）；峰电流随扫速增大'
-        '而增大，且更接近与 ', ('t', 'v', ITALIC), ' 成正比，为吸附控制特征。'
+        '而增大，', *iv_seg, '。'
         '由 0.1 V·s⁻¹ 曲线的氢脱附峰电量得到铂电极的电化学活性面积为 ',
         ('t', fv(esa.get('area_mm2'), 2), ITALIC), ' mm²。',
     ])

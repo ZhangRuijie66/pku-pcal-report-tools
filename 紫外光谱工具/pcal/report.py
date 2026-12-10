@@ -15,10 +15,10 @@
       3.4 其余分子的吸收光谱测定结果                            图8 图9 图10 表4
       3.5 Gaussian 理论计算（暂空）
     4 讨论与结论
-      4.1 各分子吸收光谱结果讨论
-        4.1.1 定性分析   4.1.2 定量分析——一维势箱模型的验证    表5 表6 表7
-      4.2 实验操作对测量结果的影响及经验总结
-      4.3 小结
+      4.1 实验结果讨论
+      4.2 一维势箱模型的验证                表5 表6 表7
+      4.3 A3 摩尔消光系数与文献值的比较      表8
+      4.4 小结
     参考文献
 
 公式一律用 Word 原生公式（OMML）；只示出变量值的写法用普通文本（变量斜体、单位正体）。
@@ -37,6 +37,7 @@ from . import plotting
 from . import uv
 from .analysis import default_config
 from .docxkit import ReportBuilder, add_rich_text
+from . import report_check
 from .sigfig import k, pm, sci, sci_pm
 
 ITALIC = {'italic': True}
@@ -97,6 +98,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if progress:
             progress(msg)
 
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
+
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     cals = analysis.cals
     # 标定条数由 analysis.cal_list 决定（出厂三条；用户可在界面上增删）。
@@ -137,10 +143,10 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     # add_cover_row 会复制相邻行的字号/加粗/对齐，保证和原有的六行一致。
     # 标签带全角冒号，与模板其它行（姓    名：/ 学    号：）保持同一风格。
     partner = str(cfg.get('partner_name') or '').strip()
-    if not rb.add_cover_row('合作者：', partner or '（待填）', after='学号'):
+    if not rb.add_cover_row('合作者：', partner, after='学号'):
         log('⚠ 封面表格结构异常，没能插入「合作者」行')
     elif not partner:
-        log('⚠ 封面「合作者」为空，已留占位「（待填）」，导出前请补上')
+        log('⚠ 封面「合作者」为空，导出前请在界面左侧补上')
     rb.set_cover(cover, title_size=18.0)
     rb.set_header_title(REPORT_TITLE)
 
@@ -204,24 +210,22 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         b_items, labels=b_labels, xlim=(240, 620)), 'spectra_B.png')
 
     # ================================================================ 摘要
+    # 绪论课第 30 页：摘要限 100 字（口径=去空白字符数，含公式文字）。
+    # 写法：方法一句 + 主要结果±误差（只留 ε 一个关键量）+ 一句结论。
     log('撰写摘要…')
-    eps_segs = []
-    if fit and np.isfinite(fit.get('eps', np.nan)):
-        eps_segs = ['测得 A3 的摩尔消光系数 ', ('t', 'ε', ITALIC), ' = ',
-                    sci_pm(fit['eps'], _eps_sigma(fit)),
-                    ' L·mol⁻¹·cm⁻¹（约为文献值 2.00×10⁵ 的 22%，'
-                    '受杂散光等系统误差压缩，为下限）。']
     abs_segs = [
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验基于自建紫外可见吸收光谱仪，测量了 A、B 两类共 6 种共轭分子的'
-        '紫外可见吸收光谱。以氘灯特征谱线标定了 pixel–波长关系，'
-        '考察了光源与浓度对吸收光谱的影响，',
-    ] + eps_segs + [
-        '各条吸收光谱均用 Voigt 线形作分峰拟合后读取峰位与峰高。'
-        '各分子最大吸收波长随共轭体系增大而红移、摩尔消光系数总体增大；'
-        '以一维势箱模型对 A 组分子作定量检验，短共轭体系半定量可用，'
-        '长共轭体系（B1）明显失效。最后讨论了自建光谱仪杂散光与基线漂移的影响。',
+        '自建紫外可见光谱仪，氘灯标定波长，',
     ]
+    if fit and np.isfinite(fit.get('eps', np.nan)):
+        abs_segs += [
+            '测得 6 种共轭分子的吸收光谱及 A3 的 ', ('t', 'ε', ITALIC), ' = ',
+            sci_pm(fit['eps'], _eps_sigma(fit), nd=1),
+            ' L·mol⁻¹·cm⁻¹（下限）；',
+        ]
+    else:
+        abs_segs += ['测得 6 种共轭分子的吸收光谱；']
+    abs_segs += ['峰位随共轭增大红移，一维势箱短共轭可用、长共轭失效。']
     rb.para(abs_segs)
     rb.para([{'text': '关键词 ', 'bold': True},
              '紫外-可见光谱；朗伯-比尔定律；Voigt 分峰；一维势箱；摩尔消光系数；光谱仪搭建'])
@@ -230,12 +234,14 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     # ================================================================ 1 引言
     rb.heading('1 引言', page_break_before=True)
     rb.para('该实验的实验目的、实验原理及实验方法如图1所示。')
+    _intro_ph = False
     if os.path.exists(INTRO_JPG):
         rb.figure(INTRO_JPG, caption='图1  实验目的、原理及方法', width_cm=11.0)
     else:
         for _ in range(INTRO_BLANK_LINES):
             rb.blank()
         rb.caption('图1  实验目的、原理及方法')
+        _intro_ph = True
 
     # ================================================================ 2 实验部分
     rb.heading('2 实验部分^{[1]}', page_break_before=True)
@@ -296,30 +302,40 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     _sec_qualitative(rb, mol)
     _sec_box(rb, analysis, mol)
     _sec_eps_literature(rb, analysis, mol, fit)
-    _sec_operation(rb, analysis)
     _sec_summary(rb, analysis, mol, fit)
 
     # ================================================================ 参考文献
     rb.heading('参考文献')
     rb.para('[1] 北京大学化学学院物理化学实验教学组. 物理化学实验（2026年秋季试用）[M]. '
             '北京：北京大学化学与分子工程学院, 2026.', indent_chars=0)
-    rb.para('[2] 周公度, 段连运. 结构化学基础（第5版）[M]. 北京：北京大学出版社, 2017.',
-            indent_chars=0)
-    rb.para("[3] Atkins P W, de Paula J, Keeler J. Atkins' Physical Chemistry[M]. "
-            'Oxford: Oxford University Press, 2023.', indent_chars=0)
-    rb.para('[4] Frisch M J, Trucks G W, Schlegel H B, et al. Gaussian 09, Revision E.01'
-            '[CP]. Wallingford CT: Gaussian Inc., 2009.', indent_chars=0)
-    rb.para('[5] Thermo Fisher Scientific (Alfa Aesar). 3,3′-Diethylthiadicarbocyanine '
+    rb.para('[2] Thermo Fisher Scientific (Alfa Aesar). 3,3′-Diethylthiadicarbocyanine '
             'iodide, 99% (CAS 514-73-8): product specification[Z]. 2024.',
             indent_chars=0)
-    rb.para('[6] ChemicalBook. 3,3′-二乙基硫二碳碘化氰 (CAS 514-73-8) 物性数据'
+    rb.para('[3] ChemicalBook. 3,3′-二乙基硫二碳碘化氰 (CAS 514-73-8) 物性数据'
             '[DB/OL]. 2026.', indent_chars=0)
-    rb.para('[7] Le Guennic B, Jacquemin D. Taking Up the Cyanine Challenge with '
+    rb.para('[4] Le Guennic B, Jacquemin D. Taking Up the Cyanine Challenge with '
             'Quantum Tools[J]. Acc. Chem. Res., 2015, 48(3): 530-537.',
             indent_chars=0)
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
+    if _intro_ph:
+        log('图1 为预留框（贴图预览），正式提交前请贴入预习报告照片（或把照片放到 assets/引言图.jpg）')
     return out_path
 
 
@@ -499,7 +515,8 @@ def _sec_calibration(rb, analysis, pngs):
                       width_cm=plotting.REPORT_WIDTHS['wide'])
             fig_no += 1
         rb.para(['直线的拟合结果为：'], keep_next=True)
-        rb.equation(r'\\lambda=(%s\\pm%s)\\times \\mathrm{pixel}+(%s\\pm%s)'
+        # 单反斜杠 raw 串：双反斜杠会让 OMML 把 \lambda、\pm 当成字面文本
+        rb.equation(r'\lambda=(%s\pm%s)\times \mathrm{pixel}+(%s\pm%s)'
                     % (k(cal['a'], 5), k(cal['sigma_a'], 5),
                        k(cal['b'], 1), k(cal['sigma_b'], 1)))
         rb.para([
@@ -685,9 +702,17 @@ def _sec_molecules(rb, analysis, mol, a_png, b_png, voigt_png=None):
     ])
     rb.figure(a_png, caption='图9  A 组分子（A1、A2、A3、A4）的吸收光谱', width_cm=plotting.REPORT_WIDTHS['wide'])
     rb.figure(b_png, caption='图10  B 组分子（B1、B2）的吸收光谱', width_cm=plotting.REPORT_WIDTHS['wide'])
-    rb.para('需要说明的是，图10 中 B2 在 550 nm 附近还有一个宽峰。B2 只有 3 个共轭双键，'
-            '3.5 节的 TD-DFT 计算给出其第一激发态在 286.2 nm（振子强度 1.331），'
-            '550 nm 附近没有允许跃迁，故该峰不可能是 B2 的真实电子吸收。它来自光栅的'
+    has_calc = bool((((getattr(analysis, 'cfg', None) or {}).get('gcalc') or {})
+                     .get('molecules')))
+    calc_segs = ([
+        ['3.5 节的 TD-DFT 计算表明其 550 nm 附近没有允许跃迁，']
+        if has_calc else
+        ['3 个共轭双键的 ', ('t', 'π', ITALIC), '–', ('t', 'π', ITALIC),
+         '* 允许跃迁远在紫外区，550 nm 附近不存在允许跃迁，']
+    ][0])
+    rb.para(['需要说明的是，图10 中 B2 在 550 nm 附近还有一个宽峰。B2 只有 3 个共轭双键，'
+            ] + calc_segs + [
+            '故该峰不可能是 B2 的真实电子吸收。它来自光栅的'
             '二级衍射：同一衍射角下，二级光谱的波长恰为一级光谱的一半，所以 275 nm '
             '附近的光经二级衍射后正好落在 550 nm 的像元上。本实验所用光栅为 '
             '600 线·mm⁻¹、闪耀波长 500 nm（对应的二级闪耀波长约 250 nm），氘灯在 '
@@ -697,7 +722,7 @@ def _sec_molecules(rb, analysis, mol, a_png, b_png, voigt_png=None):
             '就没有这个峰（A1 在 A2 之后测量，故也可排除 A2 残留）。可见该峰是仪器的'
             '二级衍射假峰（鬼峰），不是 B2 的真实吸收；'
             '数据处理时按 250~360 nm 的吸收带取峰，已将其排除。若要消除该假峰，'
-            '可在测量可见区时加一块 400 nm 长波通滤光片，或改用卤钨灯复核。')
+            '可在测量可见区时加一块 400 nm 长波通滤光片，或改用卤钨灯复核。'])
     rb.para('各分子吸收光谱的信息及定量分析结果（最大吸收波长、吸光度、摩尔消光系数）'
             '整理于表4。')
     rows = []
@@ -715,6 +740,19 @@ def _sec_molecules(rb, analysis, mol, a_png, b_png, voigt_png=None):
              ' 均为 Voigt 分峰拟合总曲线的极大值，', ('t', 'A', ITALIC),
              ' 为实测值；A4 于第一周测定，其余分子于第二周测定。'
              'B2 在 550 nm 附近的宽峰为二级衍射假峰，未参与拟合。'])
+    # 纯结果陈述（峰位与 ε 的序列）从讨论第 4 节移到这里，只作客观罗列。
+    _lam_seq = '、'.join(lam_txt(mol.get(c, {}).get('lam'))
+                         for c in ('A1', 'A2', 'A3', 'A4'))
+    _eps_seq = '、'.join('%.2f' % (mol[c]['eps'] / 1e5)
+                         for c in ('A1', 'A2', 'A3', 'A4', 'B1', 'B2')
+                         if mol.get(c))
+    rb.para(['由表4可见，A1~A4 的最大吸收波长依次为 ', _lam_seq,
+             ' nm，每增加一个 C–C=C 共轭单元约红移 70~110 nm；B1（',
+             ('t', 'β', ITALIC), '-胡萝卜素，11 个共轭双键）与 B2（3 个共轭双键）分别为 ',
+             lam_txt(mol.get('B1', {}).get('lam')), ' 和 ',
+             lam_txt(mol.get('B2', {}).get('lam')),
+             ' nm。摩尔消光系数依次为 ', _eps_seq,
+             '×10⁵ L·mol⁻¹·cm⁻¹，总体随共轭体系增大而增大；A3 偏低的原因见 4.3 节。'])
 
 
 # ---------------------------------------------------------------- 3.5 Gaussian
@@ -923,114 +961,47 @@ def _sec_gaussian(rb, cfg, mol):
                 '是花青类染料绝热 TD-DFT 的特征失败，根源是双激发与基态–激发态'
                 '微分电子相关不足，不是电荷转移失效，也不是静态多参考'
                 '（CAS-PT2 的主行列式约占 88%%）；长程校正泛函 CAM-B3LYP、LC-wPBE '
-                '同样不能修正^{[7]}。' % (de_lo, de_hi)])
+                '同样不能修正^{[4]}。' % (de_lo, de_hi)])
     elif a2_rows:
         rb.para(['由上表，A2 的计算 ', ('t', 'λ_{max}', ITALIC),
                  ' 与实验值 %s nm 相比仍偏短，'
                  '单泛函的结果还不足以判断误差来源。'
                  % (_num((mol_map.get('A2') or {}).get('lam')),)])
-
-
-# ---------------------------------------------------------------- 4.1 定性
+# ---------------------------------------------------------------- 4 讨论与结论
 def _sec_qualitative(rb, mol):
-    rb.heading('4.1 各分子吸收光谱结果讨论', 2)
-    rb.heading('4.1.1 定性分析', 3)
-    a1, a2, a3, a4 = (mol.get(c, {}).get('lam', float('nan')) for c in ('A1', 'A2', 'A3', 'A4'))
-    e = {c: mol.get(c, {}).get('eps', float('nan')) for c in ('A1', 'A2', 'A3', 'A4', 'B1', 'B2')}
+    # 讨论与结论限 1000 字（绪论课第 30 页）：结果性数字已移入 3.4 节，
+    # 这里只留定性结论与交叉引用。
+    rb.heading('4.1 实验结果讨论', 2)
     rb.para([
-        '对于吸收波长，最直接的趋势是随着共轭体系增大，HOMO–LUMO 能隙减小，'
-        '吸收峰红移。表4中 A1~A4 的最大吸收波长依次为 ',
-        '%.1f、%.1f、%.1f 和 %.1f nm' % (a1, a2, a3, a4),
-          '，每增加一个 C–C=C 共轭单元，吸收峰约红移 70~110 nm，与共轭链增长使 ',
-          ('t', 'π', ITALIC),
-          # β 是构型/位次前缀，按小写希腊字母变量排斜体；后面「-胡萝卜素」正体。
-          ' 电子离域范围扩大的预期一致。B1（', ('t', 'β', ITALIC),
-          '-胡萝卜素）含有 11 个共轭双键，'
-        '其最大吸收波长 %.1f nm 位于蓝紫区，同样符合这一趋势；'
-        'B2（2,6-二甲基-2,4,6-辛三烯）只有 3 个共轭双键，最大吸收波长仅 %.1f nm。'
-        '此外，B2 在 550 nm 附近还有一个宽峰，但 3.5 节的 TD-DFT 计算表明其第一激发态'
-        '在 286.2 nm，550 nm 处没有允许跃迁；该峰是光栅二级衍射造成的假峰（见 3.4 节），'
-        '不影响最大吸收波长的指认。'
-        % (mol.get('B1', {}).get('lam', float('nan')),
-           mol.get('B2', {}).get('lam', float('nan'))),
-    ])
-    rb.para([
-        '对于摩尔消光系数，理论上它正比于跃迁偶极矩的平方，而跃迁偶极矩随离域范围'
-        '增大而增大，因此共轭体系越大，', ('t', 'ε', ITALIC),
-         ' 应当越大。表4中 A1~A4 的 ', ('t', 'ε', ITALIC), ' 依次为 ',
-        '%.2f、%.2f、%.2f 和 %.2f' % (e['A1'] / 1e5, e['A2'] / 1e5, e['A3'] / 1e5, e['A4'] / 1e5),
-        '×10⁵ L·mol⁻¹·cm⁻¹，A1、A2、A4 随共轭程度增加而增大；B1 与 B2 的 ',
-         ('t', 'ε', ITALIC), ' 分别为 ',
-        '%.2f 与 %.2f' % (e['B1'] / 1e5, e['B2'] / 1e5),
-        '×10⁵ L·mol⁻¹·cm⁻¹，也符合这一趋势；A3 的 ', ('t', 'ε', ITALIC),
-         ' 明显偏低，原因见 4.1.3 节。'
-        '此外 A4 的吸收峰位于 770 nm 附近、已接近 CCD 接收范围的边缘，'
-        '信噪比下降，其 ', ('t', 'ε', ITALIC), ' 的误差也偏大。',
+        '表4：', ('t', 'λ_{max}', ITALIC), ' 随共轭链增长依次红移、',
+        ('t', 'ε', ITALIC), ' 总体增大，与 ', ('t', 'π', ITALIC),
+        ' 离域扩大缩小 HOMO–LUMO 能隙的预期一致；A3 偏低见 4.3 节；B2 的 '
+        '550 nm 宽峰为二级衍射假峰（3.4 节）。',
     ])
 
 
-# ---------------------------------------------------------------- 4.1.2 势箱
+# ---------------------------------------------------------------- 4.2 势箱
 def _sec_box(rb, analysis, mol):
-    rb.heading('4.1.2 定量分析——一维势箱模型的验证', 3)
-    rb.para(['一维势箱模型把共轭体系中的 ', ('t', 'π', ITALIC),
-             ' 电子看作长度为 ', ('t', 'L', ITALIC),
-             ' 的势阱中的粒子，能量只能取分立值：'], keep_next=True)
-    rb.equation(r'E_{n}=\frac{n^{2}h^{2}}{8mL^{2}}')
-    rb.para([
-        '式中 ', ('t', 'n', ITALIC), ' 为量子数，', ('t', 'm', ITALIC),
-        ' 为电子质量，', ('t', 'L', ITALIC), ' 为势阱长度，', ('t', 'h', ITALIC),
-        ' 为普朗克常数。对于含 ', ('t', 'N', ITALIC), ' 个 ',
-         ('t', 'π', ITALIC), ' 电子的共轭体系，'
-        '前 ', ('t', 'N', ITALIC), '/2 个能级被占据，最高占据能级的量子数为 ',
-        ('t', 'n', ITALIC), ' = ', ('t', 'N', ITALIC), '/2，最低未占能级为 ',
-        ('t', 'n', ITALIC), ' + 1，故跃迁能级差与吸收峰波长为：',
-    ], keep_next=True)
-    rb.equation(r'\Delta E=\frac{(n+1)^{2}h^{2}}{8m_{e}L^{2}}-'
-                r'\frac{n^{2}h^{2}}{8m_{e}L^{2}}=\frac{(2n+1)h^{2}}{8m_{e}L^{2}}')
-    rb.equation(r'\lambda=\frac{hc}{\Delta E}=\frac{8m_{e}L^{2}c}{(2n+1)h}'
-                r'=\frac{3297.8L^{2}}{2n+1}')
-    rb.para(['其中 ', ('t', 'λ', ITALIC), ' 与 ', ('t', 'L', ITALIC),
-             ' 的单位均取 nm，常数 3297.8 nm 由已知物理常数算得。'
-             '关键在于如何估计箱长 ', ('t', 'L', ITALIC),
-             '。Atkins 给出的办法是假设每个 C–C 键（无论单双键）'
-            '的平均键长为 0.140 nm，但由此得到的结果相当粗糙，只能给出数量级正确的估计；'
-            '对于含苯环、N 原子和 S 原子的 A 组分子，箱长更难直接估计。'
-            '本报告不采用这种估计方法，而是采用“拟合经验箱长”的思路。'])
-
-    rb.heading('4.1.2.1 A 组分子的分析', 4)
-    a1 = mol.get('A1', {}).get('lam', float('nan'))
-    a4 = mol.get('A4', {}).get('lam', float('nan'))
-    rb.para([('t', 'A', ITALIC), ('t', 'i', ITALIC), ('t', '（', {}),
-             ('t', 'i', ITALIC), ' = 1~4）分子可以看成 ',
-             ('t', 'i', ITALIC), ' 个 C–C=C 基团与 2 个等价的苯并噻唑芳香基团'
-             '组成（两者等价是因为 N 上的孤对电子可以参与共轭）。假设一个 C–C=C 基团'
-             '对箱长的贡献为 ', ('t', 'x', ITALIC), ' nm、贡献 2 个 ',
-             ('t', 'π', ITALIC), ' 电子，一个芳香基团对箱长的贡献为 ',
-             ('t', 'y', ITALIC), ' nm、贡献 ', ('t', 'a', ITALIC),
-             ' 个 ', ('t', 'π', ITALIC), ' 电子（', ('t', 'a', ITALIC),
-             ' 暂时不能确定，因为苯环与 S 原子是否参与共轭、'
-             '参与程度多大并不清楚），则如表5所示。'])
-    rb.caption('表5  A 类分子一维势箱模型的假设')
+    rb.heading('4.2 一维势箱模型的验证', 2)
+    rb.para(['', ('t', 'π', ITALIC), ' 电子视为边长 ', ('t', 'L', ITALIC),
+             ' 的箱中粒子，最高占据 ', ('t', 'n', ITALIC), ' = ', ('t', 'N', ITALIC),
+             '/2，跃迁波长（', ('t', 'λ', ITALIC), '、', ('t', 'L', ITALIC),
+             ' 取 nm）：'], keep_next=True)
+    rb.equation(r'\lambda=\frac{8m_{e}L^{2}c}{(2n+1)h}=\frac{3297.8L^{2}}{2n+1}')
+    rb.para(['Atkins 的 0.140 nm 键长假设对含环含硫分子太粗糙，改拟合经验箱长：',
+             ('t', 'A', ITALIC), ('t', 'i', ITALIC),
+             ('t', '（', {}), ('t', 'i', ITALIC), ' = 1~4）含 ', ('t', 'i', ITALIC),
+             ' 个 C–C=C 基团与 2 个等价苯并噻唑基，箱长贡献 ',
+             ('t', 'x', ITALIC), '、', ('t', 'y', ITALIC), '，', ('t', 'π', ITALIC),
+             ' 电子贡献 2、', ('t', 'a', ITALIC), '（表5），满足：'], keep_next=True)
+    rb.equation(r'\lambda_{i}=3297.8\times\frac{(ix+2y)^{2}}{2i+2a+1}')
+    rb.caption('表5  A 组分子势箱模型的假设')
     rb.table(['基团', '对箱长的贡献 / nm', '对电子的贡献'],
              [['C–C=C', ('m', 'x'), '2'],
               ['芳香基团', ('m', 'y'), ('m', 'a')]],
              widths_cm=[4.0, 4.6, 4.0], keep_together=True)
-    rb.para([
-        # Ai = A_i（第 i 个分子）：A 与变量下标 i 都斜体；
-        # ix 是两个变量相乘，拆成 i、x 两个片段（整块斜体会被当成一个单词）。
-        '于是对于 ', ('t', 'A', ITALIC), ('t', 'i', ITALIC), ' 分子，箱长 ',
-        ('t', 'L', ITALIC), ' = ', ('t', 'i', ITALIC), ('t', 'x', ITALIC),
-        ' + ', ('t', '2y', ITALIC), '，', ('t', 'π', ITALIC),
-         ' 电子数 ', ('t', 'N', ITALIC), ' = ',
-        ('t', '2i', ITALIC), ' + ', ('t', '2a', ITALIC), '，满足：',
-    ], keep_next=True)
-    rb.equation(r'\lambda_{i}=3297.8\times\frac{(ix+2y)^{2}}{2i+2a+1}')
-    rb.para(['这样一来有四个方程、三个未知数。为避免把 ', ('t', 'a', ITALIC),
-             ' 解成没有物理意义的小数，考虑到加上苯环与 S 原子后芳香基团最多提供 10 个 ',
-             ('t', 'π', ITALIC), ' 电子，', ('t', 'a', ITALIC), ' 只能取 '
-             '0、2、4、6、8、10。下面分别代入这六个值，用 A1 与 A4 的方程解出 ',
-             ('t', 'x', ITALIC), ' 和 ', ('t', 'y', ITALIC), '，'
-            '再用得到的结果预测 A2 与 A3 的波长，结果列于表6。'])
+    rb.para(['', ('t', 'a', ITALIC), ' 取 0~10 的偶数，由 A1、A4 解出 ',
+             ('t', 'x', ITALIC), '、', ('t', 'y', ITALIC), ' 并预测 A2、A3（表6）。'])
     rows = []
     for r in analysis.box['a_rows']:
         rows.append(['%d' % r['a'], '%.4f' % r['x'], '%.4f' % r['y'],
@@ -1038,9 +1009,10 @@ def _sec_box(rb, analysis, mol):
     rows.append(['实验值', '', '',
                  lam_txt(mol.get('A2', {}).get('lam')),
                  lam_txt(mol.get('A3', {}).get('lam'))])
-    rb.caption('表6  A 类分子一维势箱模型预测结果')
+    rb.caption('表6  A 组分子势箱预测结果')
     rb.table(['a', 'x / nm', 'y / nm', 'λ_{2} 预测值 / nm', 'λ_{3} 预测值 / nm'],
              rows, widths_cm=[1.8, 2.4, 2.4, 3.2, 3.2], keep_together=True)
+
     box = analysis.box
     a_used = box.get('a_used', 6)
     x_used = box.get('x_used', float('nan'))
@@ -1050,88 +1022,27 @@ def _sec_box(rb, analysis, mol):
     p2 = row_a.get('lam2', float('nan'))
     p3 = row_a.get('lam3', float('nan'))
     if np.isfinite(p2) and np.isfinite(p3):
-        # ⚠ `%` 只能作用于**紧邻的那一个字符串字面量**：片段列表里夹着
-        # ('t', …) 元组时，`'...%d...' , ('t',..), '...%s' % (...)` 会报
-        # 「not all arguments converted」（实测踩到两次）。所以先把带
-        # 格式化的那几段各自 format 成字符串，再放进片段列表。
-        _seg_after_a = (' = %d 时 ' % a_used)
-        # λ₂ 也要作为变量斜体（下标 2 是真下标 → 正体），故把它拆成片段，
-        # 剩下的文字各自 format 好再拼进片段列表（见上面 `%` 的坑）。
-        _seg_pred = (' 的预测值为 %.1f nm，与实验值 %.1f nm 相差 %+.1f nm，'
-                     '吻合得相当好；但 '
-                     % (p3, lam3_exp, p3 - lam3_exp))
-        _seg_lam2 = (' 的预测值 %.1f nm 比实验值 %.1f nm '
-                     '低 %.1f nm（%.1f%%），而且参数取值 '
-                     % (p2, lam2_exp, lam2_exp - p2,
-                        (lam2_exp - p2) / lam2_exp * 100.0))
-        rb.para(['表6可以提供不少信息。首先 ', ('t', 'y', ITALIC),
-                 ' 随 ', ('t', 'a', ITALIC),
-                 ' 的变化符合预期：参与共轭的电子数越多，芳香基团对箱长的贡献越大。'
-                 '其次，取 ', ('t', 'a', ITALIC), _seg_after_a,
-                 ('t', 'λ_{3}', ITALIC), _seg_pred,
-                 ('t', 'λ_{2}', ITALIC), _seg_lam2,
-                 '0 到 10 之间的任何值都改变不了这一点，说明这是模型的系统性偏差，'
-                 '而不是参数选择的问题。还需注意一维势箱要求体系是线性的，而苯环'
-                 '显然打破了这一要求；通过拟合经验参数可以部分规避这一影响，即箱长'
-                 '不再具有表观的物理意义，而是通过实验拟合出芳香基团的“有效箱长”，'
-                 '这样基团是否一维线性就变得不那么重要了；波长与箱长平方成正比、'
-                 '与电子数成反比这一结构关系，仍然是有意义的。'])
-
-        best_a = box.get('best_a')
-        worst_a = box.get('worst_a')
-        pen_a = box.get('best_pen', float('nan'))
-        pen_w = box.get('worst_pen', float('nan'))
-        span2 = box.get('span_lam2', float('nan'))
-        span3 = box.get('span_lam3', float('nan'))
-        # a 是模型参数（变量）→ 斜体；N/S 是元素符号、C–C=C 是化学式、「A 组/B 组」
-        # 是类别代号 → 一律正体。带 % 的段落先各自 format 再拼进片段列表。
-        txt = ['从表6看，若以两峰绝对偏差之和为判据，',
-               ('t', 'a', ITALIC), ' = %s 时最小（%.1f nm）、' % (best_a, pen_a),
-               ('t', 'a', ITALIC),
-               ' = %s 时最大（%.1f nm）。但这个比较本身没有分辨力：'
-               % (worst_a, pen_w),
-               ('t', 'a', ITALIC),
-               ' 从 0 变到 10，第 2 峰的预测值只在 %.1f nm 内变动、'
-               '第 3 峰只在 %.1f nm 内变动，'
-               '远小于模型对第 2 峰的系统残差 %.1f nm，残差随 '
-               % (span2, span3, lam2_exp - p2),
-               ('t', 'a', ITALIC),
-               ' 的起伏主要来自两个自由参数随之调整，不足以据以判定芳香基团究竟'
-               '贡献几个共轭电子。因此本报告不把 ',
-               ('t', 'a', ITALIC),
-               ' 的取值当作“N 原子参与共轭、S 原子不参与”的证据；',
-               ('t', 'a', ITALIC), ' = %d ' % a_used,
-               '只是外推到 B 组时选定的一个唯象参数，它的物理含义需要独立的'
-               '电子结构计算才能确定。']
+        # ⚠ `%` 只作用于紧邻的那一个字符串字面量：片段列表里夹 ('t', …) 会断开
+        # 格式化，带格式化的段先各自 format 好再拼进列表。
+        _s3 = (' 预测与实验仅差 %+.1f nm，而 ' % (p3 - lam3_exp,))
+        _s4 = (' 系统性偏低 %.1f%%；' % ((lam2_exp - p2) / lam2_exp * 100.0,))
+        _s5 = (' 取任何值皆如此——苯环打破线性假设的系统偏差；预测随 ')
+        _s6 = ' 变动远小于残差，不足判定芳香基团的电子贡献。'
+        txt = ['表6：', ('t', 'a', ITALIC), ' = %d 时 ' % a_used,
+               ('t', 'λ_{3}', ITALIC), _s3, ('t', 'λ_{2}', ITALIC), _s4,
+               ('t', 'a', ITALIC), _s5, ('t', 'a', ITALIC), _s6]
         if np.isfinite(x_used):
             bond2 = 2.0 * 0.140
-            txt += ['反过来，取 ', ('t', 'a', ITALIC),
-                    ' = %d 得到的箱长贡献 %.4f nm 与两个 C–C 平均键长之和'
-                    '（2 × 0.140 nm = 0.280 nm）只差 %.1f%%，与“每个 C–C=C 基团'
-                    '含两个 C–C 键”的几何图像一致，这一自洽性检验支持模型的'
-                    '基本框架。' % (a_used, x_used,
-                                   abs(bond2 - x_used) / bond2 * 100.0)]
+            txt += [('t', 'x', ITALIC),
+                    ' 与 2×0.140 nm 只差 %.1f%%，支持了模型框架。'
+                    % (abs(bond2 - x_used) / bond2 * 100.0,)]
         else:
-            txt += ['取 ', ('t', 'a', ITALIC),
-                    ' = %d 时箱长贡献无法求出，下面不再外推到 B 组。' % a_used]
+            txt += ['取该 ', ('t', 'a', ITALIC), ' 时箱长贡献无法求出，下面不再外推。']
         rb.para(txt)
 
-    rb.heading('4.1.2.2 B 组分子的分析', 4)
-    x_used = box.get('x_used', float('nan'))
-    # ⚠ `%` 只能作用于紧邻的一个字符串字面量：片段列表里夹 ('t', …) 会断掉
-    # 格式化（这里踩过一次，把 `% (a_used, x_used)` 拆散了）。先 format 再拼。
-    _seg = ('下面尝试把 A 组拟合得到的经验参数外推到 B 组分子'
-            '（这一外推实际上风险很大）。取 ')
-    _seg2 = (' 时的结果，即每个 C–C=C 基团贡献 %.4f nm，'
-             'B 组分子的共轭单元数不能精确对应整数个 C–C=C 基团，故给出范围，'
-             '结果列于表7。注意 ' % (x_used,))
-    rb.para([
-        _seg, ('t', 'a', ITALIC), ' = %d' % a_used, _seg2,
-        ('t', 'π', ITALIC), ' 电子数同样随单元数变化：箱长取下限（少一个 '
-        'C–C=C）时，', ('t', 'π', ITALIC),
-        ' 电子数也要相应减少两个，否则区间两端的箱长与电子数'
-        '不自洽，', ('t', 'N', ITALIC), ' 一列因此给出范围。',
-    ])
+    rb.para(['', ('t', 'a', ITALIC),
+             ' = %d 的参数外推到 B 组（风险较大）；单元数非整数，箱长与电子数给区间'
+             '（表7）。' % a_used])
     b_rows = box.get('b_rows') or []
     rows = []
     for r in b_rows:
@@ -1140,174 +1051,76 @@ def _sec_box(rb, analysis, mol):
                      '%d~%d' % (r['n_lo'], r['n_hi']),
                      '%.0f~%.0f' % (r['lam_lo'], r['lam_hi']),
                      lam_txt(r.get('exp'))])
-    rb.caption('表7  B 类分子一维势箱模型预测结果')
+    rb.caption('表7  B 组分子势箱预测结果')
     # ⚠ 表头「C–C=C 数」是化学式，必须显式给正体片段：裸字符串表头会被
     # docxkit 的「含拉丁字母 → 整块斜体」规则把 C 排成斜体。
     rb.table(['编号', [('C–C=C 数', {'italic': False})], '箱长 L / nm', 'N',
               'λ 预测值 / nm', 'λ 实验值 / nm'],
              rows, widths_cm=[1.8, 2.6, 2.8, 2.0, 3.4, 3.0], keep_together=True)
     seg = []
+    b1_failed = False
     for r in b_rows:
         exp = r.get('exp')
         if not (exp and np.isfinite(exp)):
             continue
         if r['lam_lo'] <= exp <= r['lam_hi']:
-            seg.append('%s 的预测区间为 %.0f~%.0f nm，实验值 %s nm 正落在该区间内，'
-                       '说明按单元数把箱长外推到小共轭体系是可行的'
-                       % (r['code'], r['lam_lo'], r['lam_hi'], lam_txt(exp)))
+            seg.append('%s 落在预测区间内，向短共轭外推可行' % r['code'])
         else:
             ratio = (r['lam_lo'] / exp) if exp > 0 else float('nan')
-            # "高出 N 倍"在中文里是 (预测-实验)/实验，与下面算的比值差 1；
-            # 比值 2.6 应写"约为实验值的 2.6 倍"，别写成"高出 2.6 倍"。
-            seg.append('%s 的预测区间高达 %.0f~%.0f nm，约为实验值 %s nm 的 '
-                       '%.1f 倍，模型明显失效'
-                       % (r['code'], r['lam_lo'], r['lam_hi'], lam_txt(exp), ratio))
+            # 用区间下限与实验值之比；写成"高出 N 倍"会比实际多 1 倍。
+            seg.append('%s 预测约为实验值 %.1f 倍、模型失效'
+                       % (r['code'], ratio))
+            if r['code'] == 'B1':
+                b1_failed = True
     if seg:
-        # β（β-胡萝卜素的构型前缀，小写希腊字母）→ 斜体；s-顺/s-反 是构象描述符整体
-        # 保留，C–C=C 之类化学式不能进斜体片段。
-        rb.para(['由结果可见，' + '；而 '.join(seg) + '。长共轭体系之所以失败，'
-                 '是因为它严重偏离一维线性：', ('t', 'β', ITALIC),
-                 '-胡萝卜素的共轭链并非直链，而是存在 '
-                 's-顺/s-反构象与环的限制，用一维势箱描述其离域范围已经超出了'
-                 '模型的适用范围。'])
-    rb.para('综上，可以对一维势箱模型作一个完整的评述：在短共轭体系（A1~A4、B2）中，'
-            '模型呈现“定性合理、半定量可用”的特点，其用法是把 C–C 平均键长取为'
-            '0.140 nm 左右、对非线性基团用实验拟合的经验箱长替代；对于长共轭体系（B1），'
-            '模型已经超出适用范围，顶多具有数量级的估计意义。此时不应勉强去凑参数，'
-            '而应承认模型的粗糙性、转而寻找更合理的描述（如自由电子模型、'
-            'TD-DFT 计算等）。')
+        txt = ['由结果看，' + '；'.join(seg) + '。']
+        if b1_failed:
+            txt += ['失效源于 ', ('t', 'β', ITALIC),
+                    '-胡萝卜素链的 s-顺/反构象与环限制偏离一维。']
+        txt += ['模型的价值是波长正比于箱长平方、反比于电子数：'
+                '短共轭半定量可用，长共轭仅数量级意义。']
+        rb.para(txt)
 
 
-
-
-# ---------------------------------------------------------------- 4.1.3 文献对比
+# ---------------------------------------------------------------- 4.3 文献对比
 def _sec_eps_literature(rb, analysis, mol, fit):
-    rb.heading('4.1.3 A3 摩尔消光系数与文献值的比较', 3)
+    rb.heading('4.3 A3 摩尔消光系数与文献值的比较', 2)
     a3 = mol.get('A3', {})
     eps = fit['eps'] if fit and np.isfinite(fit.get('eps', np.nan)) else float('nan')
-    sig = _eps_sigma(fit) if fit else 0.0
     lit = 2.00e5
+    _pct = ('%.0f' % (eps / lit * 100)) if np.isfinite(eps) else '—'
+    _sigrel = ('%.1f' % (abs(fit['sigma_k']) / abs(fit['k']) * 100)
+               if fit and fit.get('k') else '—')
+    # ⚠ 带 % 的段先 format，再与斜体片段拼进列表（见 4.2 的同类注释）。
+    _s_gap = ('文献值的约 %s%%，统计不确定度仅 ±%s%%。主因是杂散光：高浓度'
+              '吸光度趋于平台（表3、图7），反推的各点杂散光比例分散，'
+              '单一比例解释不了；漂移、稀释累积等其余误差方和根仅约 ±20%%。'
+              % (_pct, _sigrel))
     rb.para([
-        'A3（3,3′-二乙基硫二羰花青碘，CAS 514-73-8，商品名 DiSC2(5)/DTDCI）'
-        '是常用的花青染料。厂家给出的甲醇溶液数据为 ',
-        ('t', 'λ_{max}', ITALIC), ' ≈ 662 nm、',
-        ('t', 'ε', ITALIC), ' = 2.00 × 10⁵ L·mol⁻¹·cm⁻¹^{[5]}；'
-        '化学手册中 ', ('t', 'λ_{max}', ITALIC), ' 记为 655 nm^{[6]}。本实验在乙醇中测得 ',
-        ('t', 'λ_{max}', ITALIC), ' = %.1f nm、' % a3.get('lam', float('nan')),
-        ('t', 'ε', ITALIC), ' = %s L·mol⁻¹·cm⁻¹。'
-        % sci_pm(eps, sig),
-          '峰位与文献值一致（相差不到 7 nm），但 ', ('t', 'ε', ITALIC),
-          ' 只有文献值的 %.0f%%，差别远超出通常的测量误差。' % (eps / lit * 100),
+        'A3 文献值（甲醇）^{[2][3]}与本次乙醇测定对比见表8：',
+        ('t', 'λ_{max}', ITALIC), ' 一致，但 ', ('t', 'ε', ITALIC), ' 只有', _s_gap,
+        '故 ', ('t', 'ε', ITALIC), ' 按下限处理。',
     ])
-    rb.caption('表8  A3 摩尔消光系数与文献值的比较')
+    rb.caption('表8  A3 摩尔消光系数与文献值对比')
     rb.table(['来源', '溶剂', 'λ_{max} / nm', 'ε / (10^{5} L·mol⁻¹·cm⁻¹)', '相对文献'],
-             [['文献值^{[5]}', '甲醇', '662', '2.00', '1.00'],
+             [['文献值^{[2]}', '甲醇', '662', '2.00', '1.00'],
+              ['手册值^{[3]}', '甲醇', '655', '—', '—'],
               ['本次测量', '乙醇', '%.1f' % a3.get('lam', float('nan')),
                '%.2f' % (eps / 1e5), '%.2f' % (eps / lit)]],
              widths_cm=[3.6, 2.0, 2.8, 4.4, 2.4], keep_together=True)
 
-    rb.para(['下面对 ', ('t', 'ε', ITALIC), ' 的误差来源逐项分析。'])
-    rb.para([
-        '（1）统计误差。线性拟合给出斜率的相对标准误差 ',
-        ('t', 'σ_{k}', ITALIC), '/', ('t', 'k', ITALIC), ' = %.1f%%'
-        % (abs(fit['sigma_k']) / abs(fit['k']) * 100 if fit else 0),
-          '，即 ', ('t', 'ε', ITALIC), ' 的统计不确定度约 ±%.1f×10⁴。它只占差距的很小一部分。'
-        % (sig / 1e4),
-    ])
-    rb.para(['（2）杂散光与漏光（主要系统误差）。自建光谱仪没有完全遮光，'
-            '透射光中混有不经过样品吸收的杂散光，证据是：吸光度随浓度的变化在 '
-            '10 μmol·L⁻¹ 以上明显偏离线性、趋于平台（表3、图7）；由 50 μmol·L⁻¹ 的'
-            '实测吸光度 0.71 反推，仅这一点的平台就意味着杂散光至少占入射光强的 '
-            '10^(−0.71) ≈ 19%。杂散光把测得的 ', ('t', 'A', ITALIC),
-            ' 系统性压低，而且浓度越高压低越多，'
-            '因此本实验的 ', ('t', 'ε', ITALIC), ' 只能算下限。'])
-    rb.para('（3）杂散光模型的局限。若以文献值 2.00×10⁵ 为真值，可以用带杂散光的'
-            '比尔定律反推各浓度点所需的杂散光比例：', keep_next=True)
-    rb.equation(r'A_{\mathrm{meas}}=-\lg[f+(1-f)\cdot10^{-\varepsilon bc}]')
-    rb.para(['式中 ', ('t', 'f', ITALIC), ' 为杂散光占入射光强的比例。把 6 个浓度点逐一代入，得到 ',
-             ('t', 'f', ITALIC),
-             ' 在 0.19~0.52 之间分散——单一的杂散光比例无法同时解释整组数据。'
-             '这说明除杂散光外还有其他系统误差（见下），也说明不能用一个固定的 ',
-             ('t', 'f', ITALIC), ' 逐点扣除。'])
-    rb.para(['（4）光源漂移与空白时间差。第二天同一天内各条谱的整体光强有 10%~20% '
-             '的漂移（见 4.2 节），而空白与样品并非同时测量。若两者光强相差 10%，',
-             ('t', 'A', ITALIC), ' 会偏移约 lg 1.1 ≈ 0.04；对 ', ('t', 'A', ITALIC),
-             ' ≈ 0.25 的 5 μmol·L⁻¹ 点就是约 15% 的误差，'
-             '也是低浓度点误差的主要来源。'])
-    rb.para(['（5）基线取点与 Voigt 分峰。基线锚点取在吸收带两侧约 80 nm 处，锚点'
-             '吸光度的不确定度约 ±0.005，传递到峰高约 ±0.005~0.01（对 ',
-             ('t', 'A', ITALIC), ' ≈ 0.25 的点'
-             '为 2%~4%）；Voigt 分峰的拟合优度 ', ('t', 'R^{2}', ITALIC),
-             ' ≈ 0.999，峰高的不确定度约 1%~3%。'])
-    rb.para(['（6）浓度与光程。浓度由逐级稀释配制，移液器误差按每级 1%~2% 累积，'
-             '总误差约 3%~5%；比色皿标称光程 1.00 cm，实际偏差约 ±1%。两者都按比例'
-             '影响 ', ('t', 'ε', ITALIC),
-             '，而且浓度标称值没有独立手段复核——若储备液浓度或某一级稀释存在'
-             '偏差，', ('t', 'ε', ITALIC), ' 会整体平移。'])
-    rb.para(['（7）溶剂与波长。文献值在甲醇中测得，本实验用乙醇，花青染料的 ',
-             ('t', 'ε', ITALIC), ' 随溶剂可有 5%~10% 的变化；波长标定的 ±1.5 nm '
-             '落在吸收峰顶部（', ('t', 'd', ITALIC), ('t', 'A', ITALIC),
-             ('t', '/', {}), ('t', 'd', ITALIC), ('t', 'λ', ITALIC), ' ≈ 0），'
-             '对峰高的影响小于 1%。'])
-    rb.para([
-        '把 (1)、(4)~(7) 的随机与可估误差按方和根合成，约为 ±20%；'
-        '而实测 ', ('t', 'ε', ITALIC),
-         ' 与文献值相差约 4.6 倍（低 78%），远超这一范围。'
-        '因此可以判断：', ('t', 'ε', ITALIC), ' 偏低主要是系统性的——杂散光压缩吸光度是已经证实的一项，'
-        '浓度标称值的可靠性则无法事后排除。两者都会使实测 ', ('t', 'ε', ITALIC), ' 偏低，故本报告把它'
-        '作为下限处理；若要做准确的 ', ('t', 'ε', ITALIC), ' 测量，需要更好的遮光与狭缝控制、'
-        '空白与样品交替测量，并对浓度作独立标定。',
-    ])
 
-# ---------------------------------------------------------------- 4.2 操作
-def _sec_operation(rb, analysis):
-    rb.heading('4.2 实验操作对测量结果的影响及经验总结', 2)
-    rb.para('积分时间与平均次数直接决定信噪比：过短则信号弱、噪声大，过长则可能'
-            '使检测器进入非线性区甚至饱和；判断谱图是否平滑要看峰顶附近的随机起伏，'
-            '不能只看“看起来很顺”。空白与待测样品的积分时间、平均次数必须一致，'
-            '否则两者的积分强度不可比。')
-    rb.para('暗背景扣除：本实验只在最开始测量一次暗背景并一直沿用，但 CCD 暗电流'
-            '会随温度和时间漂移，环境光也可能从缝隙进入，更稳妥的做法是每次测量前'
-            '重新采集。')
-    rb.para('杂散光与遮光：本次自建光谱仪的杂散光比预期大得多（A3 吸收峰处约相当于'
-            '入射光强的 20%），说明遮光不彻底、狭缝也偏宽：狭缝之后是开放光路，'
-            '环境光会直接叠加到 CCD 上。改进方向是把狭缝至 CCD 的整段光路包严，'
-            '并尽量收窄狭缝与光阑。')
-    rb.para('光源与预热：卤钨灯与氘灯都需要预热足够时间才能稳定。本实验中同一天内'
-            '连续测量的谱图整体强度存在 10%~20% 的漂移，这与光源尚未完全稳定、'
-            '以及光学元件受热后位置微小变化都有关。此外，切换光源（尤其是打开氘灯）'
-            '后应重新等待稳定并重测空白。')
-    rb.para('比色皿与样品：比色皿外壁的指纹、内壁的气泡都会显著改变透射光强，'
-            '取样前后应用擦镜纸擦净外壁并检查有无气泡；高浓度样品容易在比色皿壁'
-            '留下残留，应先用乙醇润洗。')
-    rb.para('波长标定：CCD 位置在两次实验之间移动过，每次改变位置后都必须重新标定；'
-            '残差偏大时应检查是否取错了峰。')
-
-
-# ---------------------------------------------------------------- 4.3 小结
+# ---------------------------------------------------------------- 4.4 小结
 def _sec_summary(rb, analysis, mol, fit):
-    rb.heading('4.3 小结', 2)
-    parts = ['本实验按照光学原理搭建了简易的紫外可见吸收光谱仪，'
-             '用氘灯的特征谱线标定了 pixel–波长关系（三次标定的 ',
-             ('t', 'R^{2}', ITALIC), ' 均在 0.9998 以上），'
-             '并测量了 A、B 两类共 6 种共轭分子的紫外可见吸收光谱。']
+    rb.heading('4.4 小结', 2)
+    parts = ['完成光谱仪搭建与三次波长标定（', ('t', 'R^{2}', ITALIC),
+             ' 均 ≥0.9998），测得 6 种共轭分子光谱；']
     if fit and np.isfinite(fit.get('eps', np.nan)):
-        parts.append('通过 A3 的浓度系列考察了浓度对吸收光谱的影响，'
-                     '吸光度与浓度在 0.5~10 μmol·L⁻¹ 内符合朗伯–比尔定律（20、50 μmol·L⁻¹ '
-                     '因杂散光饱和而偏离），求得摩尔消光系数 %s L·mol⁻¹·cm⁻¹'
-                     '（约为文献值 2.00×10⁵ 的 22%%，受杂散光等系统误差压缩，'
-                     '为下限值）。'
-                     % sci_pm(fit['eps'], _eps_sigma(fit)))
-    lam_txt = '、'.join('%s %.1f nm' % (c, mol[c]['lam']) for c in ('A1', 'A2', 'A3', 'A4')
-                       if c in mol)
-    parts.append('测得的最大吸收波长为：%s；B1 为 %.1f nm，B2 为 %.1f nm。'
-                 % (lam_txt, mol.get('B1', {}).get('lam', float('nan')),
-                    mol.get('B2', {}).get('lam', float('nan'))))
-    parts.append('最大吸收波长随共轭体系增大而红移，摩尔消光系数总体随共轭程度'
-                 '增加而增大，均与理论预期一致。')
-    parts.append('用一维势箱模型对 A 组分子作了定量验证：短共轭体系可以给出'
-                 '半定量的结果，长共轭体系则明显失效；模型的意义更多在于'
-                 '提供“波长正比于箱长平方、反比于电子数”这样的结构关系。')
-    parts.append('最后总结了遮光、预热、空白与波长标定等操作要点。')
+        parts.extend(['A3 在线性区遵从朗伯–比尔定律，', ('t', 'ε', ITALIC), ' = ',
+                      sci_pm(fit['eps'], _eps_sigma(fit)),
+                      ' L·mol⁻¹·cm⁻¹（下限）；'])
+    parts.append('一维势箱对短共轭半定量可用、对长共轭（B1）失效。'
+                 '仪器主要限制为杂散光与光源漂移，宜全光路遮光、预热光源、'
+                 '当天重测空白与标定。')
     # parts 里混了 ('t', …) 片段，只能整段交给 para()，不能再 ''.join()。
     rb.para(parts)

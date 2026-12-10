@@ -517,14 +517,23 @@ def analyze_boiling(data, cfg, fit):
                 wg = wl = 1.0
             elif float(vE) == 0.0 and float(vC) > 0.0:
                 wg = wl = 0.0
+        pk = b.get('p_kpa')
+        if pk in (None, ''):
+            pk = None
+        else:
+            try:
+                pk = float(pk)
+            except (TypeError, ValueError):
+                pk = None
         rows.append({
             'index': i,
             'v_ethanol': b.get('v_ethanol'), 'v_cyclohexane': b.get('v_cyclohexane'),
             'n_g': ng, 'n_l': nl, 'wg': wg, 'wl': wl,
             'T_c': b.get('T_c'), 'T_K': (b['T_c'] + 273.15) if b.get('T_c') is not None else None,
-            # 沸点数据没逐条记气压时，用封面的大气压强兜底
-            'p_kpa': (b.get('p_kpa') if b.get('p_kpa') not in (None, '')
-                      else cfg.get('pressure')),
+            # 未逐条记录的大气压保持 None（表2 该行印「—」），**不用封面气压兜底**：
+            # 内核从不做气压校正（T_K = T_c + 273.15 直接用实测值），兜底只会
+            # 把没测的值印成像是逐条实测过的。
+            'p_kpa': pk,
             'n_g_raw': list(b.get('n_g') or []), 'n_l_raw': list(b.get('n_l') or []),
         })
     return rows

@@ -55,6 +55,10 @@ def default_config():
         # 报告封面
         'student_name': '', 'student_id': '', 'group': '', 'group_no': '',
         'date': '', 'pressure_kPa': None,
+        # 封面七项守门（report_check.COVER_ITEMS）按 room_temp/pressure 两键
+        # 检查；网页表单的「室温」「大气压强」输入框会同时写入新旧两组键。
+        # None = 未填：室温退回数据文件头，大气压由守门拦截提示。
+        'room_temp': None, 'pressure': None,
         # 实验条件
         'water_volume_mL': 3000.0,
         # 温度用摄氏度输入（沿用实验记录的写法），计算时内部换算成 K。
@@ -93,6 +97,7 @@ def default_config():
 PERSIST_KEYS = (
     'student_name', 'student_id', 'group', 'group_no', 'date',
     'pressure_kPa', 'water_volume_mL', 'temperature_C',
+    'room_temp', 'pressure',
     'water_density', 'water_capacity',
     'cotton_heat', 'nickel_heat', 'benzoic_enthalpy',
     'e_balance', 'e_temperature', 'std_limit', 'point_prefer',

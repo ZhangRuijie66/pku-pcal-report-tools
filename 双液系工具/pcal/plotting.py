@@ -25,6 +25,9 @@ C_VAP = '#d62728'
 # Matplotlib 的字号/线宽以 pt 计，先按画布英寸换算，Word 缩窄后才接近目标值。
 CURVE_SCALE = 6.6 / (11.5 / 2.54)
 PHASE_SCALE = 7.0 / (12.5 / 2.54)
+#: 公式/R² 角注的目标字号（Word 内约 8 pt，五号正文以下），
+#: 原来按 13 pt 排时注记块几乎占掉半张图、压住数据。
+ANNOT_PT = 8
 
 
 def _style(ax, scale):
@@ -56,8 +59,11 @@ def make_curve_figure(curve, which='fit'):
     fig, ax = plt.subplots(figsize=(6.6, 4.4), dpi=120)
     inc = [p for p in curve['points'] if p['in_fit']]
     exc = [p for p in curve['points'] if not p['in_fit']]
-    ax.plot([p['x'] for p in inc], [p['n'] for p in inc], 's', color=C_DATA,
-            markersize=5 * CURVE_SCALE, label='数据点')
+    # 单条数据序列不用黑线黑块：数据点画蓝色空心方块；
+    # 剔除点保留黑边空心圆，空心方/空心圆本身就能区分。
+    ax.plot([p['x'] for p in inc], [p['n'] for p in inc], 's', mfc='none',
+            mec=C_LIQ, markersize=5.5 * CURVE_SCALE,
+            markeredgewidth=1.1 * CURVE_SCALE, label='数据点')
     if exc:
         ax.plot([p['x'] for p in exc], [p['n'] for p in exc], 'o', mfc='white',
                 mec=C_DATA, markersize=5.5 * CURVE_SCALE, label='剔除点')
@@ -83,20 +89,16 @@ def make_curve_figure(curve, which='fit'):
         curve_label = '三次拟合' if deg >= 3 else '二次拟合'
     ax.plot(xx, yy, color=C_FIT, linewidth=1.5 * CURVE_SCALE,
             label=curve_label)
+    # 拟合方程 + R² 角注：字号压到 ANNOT_PT（Word 内约 8 pt），整块贴在
+    # 右上角——曲线从左上降到右下，右上是数据不会经过的空白角，
+    # 图例仍留在左下空白处。
     if pchip:
-        ax.text(0.96, 0.96, '三次拟合仅用于离群点判断', transform=ax.transAxes,
-                fontsize=13 * CURVE_SCALE, va='top', ha='right')
-        ax.text(0.96, 0.86, '$R^2=%.5f$' % fit['r2'], transform=ax.transAxes,
-                fontsize=13 * CURVE_SCALE, va='top', ha='right')
+        note = '三次拟合仅用于离群点判断\n$R^2=%.5f$' % fit['r2']
     else:
-        lines = _poly_label(fit)
-        y0 = 0.96
-        for i, line in enumerate(lines):
-            ax.text(0.96, y0 - 0.09 * i, line, transform=ax.transAxes,
-                    fontsize=13 * CURVE_SCALE, va='top', ha='right')
-        ax.text(0.96, y0 - 0.09 * len(lines), '$R^2=%.5f$' % fit['r2'],
-                transform=ax.transAxes, fontsize=13 * CURVE_SCALE, va='top',
-                ha='right')
+        note = '\n'.join(list(_poly_label(fit)) + ['$R^2=%.5f$' % fit['r2']])
+    ax.text(0.97, 0.97, note, transform=ax.transAxes,
+            fontsize=ANNOT_PT * CURVE_SCALE, va='top', ha='right',
+            linespacing=1.35)
     ax.set_xlabel(_x_label(curve['mode']))
     ax.set_ylabel('折射率 n')
     ax.legend(fontsize=13 * CURVE_SCALE, loc='lower left')

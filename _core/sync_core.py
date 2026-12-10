@@ -59,6 +59,9 @@ FILES = (
     # NaN/Infinity —— 那不是合法 JSON，浏览器 res.json() 直接抛语法错，
     # 整个页面卡在「初始化失败」。11 个模块的 _json 各写各的，全都有这隐患。
     ('jsonutil.py', Path('pcal') / 'jsonutil.py'),
+    # 绪论课硬要求守门（2026-12-10）：封面七项导出前拦截 +
+    # 摘要 100 字 / 讨论结论 1000 字导出后统计，11 个模块统一口径。
+    ('report_check.py', Path('pcal') / 'report_check.py'),
 )
 
 # 需要前端草稿的手工录入模块；draft.js 由 _core/web_draft.js 同步。

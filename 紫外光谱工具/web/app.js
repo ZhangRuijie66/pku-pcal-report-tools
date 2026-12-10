@@ -277,7 +277,7 @@ function renderWarnings(s) {
   const list = (s.warnings || []).slice();
   if (s.config && !s.config.student_name) list.push('封面「姓名」为空');
   if (s.config && !s.config.student_id) list.push('封面「学号」为空');
-  if (s.config && !s.config.partner_name) list.push('封面「合作者」为空（本实验两人合作，导出时留「（待填）」占位）');
+  if (s.config && !s.config.partner_name) list.push('封面「合作者」为空（本实验两人合作，导出前请补上）');
   if (!list.length) { $('warnCard').style.display = 'none'; return; }
   $('warnCard').style.display = '';
   $('warns').innerHTML = list.map((w) => '<div class="msg">' + esc(w) + '</div>').join('');
@@ -702,6 +702,7 @@ async function doExport() {
     });
     busy(false);
     setStatus('已生成报告');
+    persistConfigOnExport(readConfig());
     const logs = (r.logs || []).slice(-3).join('；');
     $('overlay').classList.remove('show');
     toast('已生成：' + r.path, 7000);
@@ -783,6 +784,17 @@ async function scanDir() {
       renderFileMap(STATE);
     }
   } catch (e) { $('scanInfo').textContent = '扫描失败：' + e.message; }
+}
+
+/* 导出成功后顺手把当前配置落盘为默认（settings.json），下次打开自动填回，
+   封面七项不必重填；失败静默，不影响已生成的报告。 */
+async function persistConfigOnExport(cfg) {
+  try {
+    await api('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: cfg }),
+    });
+  } catch (e) { /* 落盘失败不影响已生成的报告 */ }
 }
 
 async function saveDefault() {

@@ -45,9 +45,12 @@ SUBSTANCES = {
 
 def default_config():
     return {
-        # 报告封面
+        # 报告封面（room_temp/pressure 是共享守门 report_check.COVER_ITEMS
+        # 要求的键名；界面上的「室温 /℃」「大气压强 /kPa」输入框
+        # （temperature_C / pressure_kPa）读数后同时写入这两组键）
         'student_name': '', 'student_id': '', 'group': '', 'group_no': '',
-        'date': '', 'pressure_kPa': None,
+        'date': '', 'room_temp': None, 'pressure': None,
+        'pressure_kPa': None,
         # 实验条件
         'water_volume_mL': 500.0,
         # 温度用摄氏度输入（沿用实验记录的写法），计算时内部换算成 K。
@@ -82,7 +85,8 @@ def default_config():
 # 会被记住（写进设置文件、下次打开自动填回）的字段。
 PERSIST_KEYS = (
     'student_name', 'student_id', 'group', 'group_no', 'date',
-    'pressure_kPa', 'water_volume_mL', 'temperature_C',
+    'room_temp', 'pressure', 'pressure_kPa', 'water_volume_mL',
+    'temperature_C',
     'water_density', 'water_capacity', 'solute', 'solute_molarmass',
     'literature_Qs0',
     'sigma_current', 'sigma_resistance', 'sigma_time', 'sigma_dt', 'e_balance',

@@ -196,9 +196,15 @@ class PhaseDefaultsTests(unittest.TestCase):
             json.dump(self.srv.phase.sample_data(), fh, ensure_ascii=False)
         self.srv.DATA_FILE = path
         _reset_state(self.srv)
+        # 封面七项守门（绪论课第 41 页）：config 需齐 姓名/学号/组别组号/
+        # 日期/室温/大气压 才能导出。
         status, s = self._json('POST', '/api/export',
                                {'config': {'student_name': '测试',
-                                           'student_id': '000000000'},
+                                           'student_id': '000000000',
+                                           'group': '3', 'group_no': '8',
+                                           'date': '2026-10-24',
+                                           'room_temp': 22.0,
+                                           'pressure': 101.3},
                                 'data': None})
         self.assertEqual(status, 200, s)
         self.assertTrue(s['ok'])

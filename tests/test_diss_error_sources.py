@@ -53,12 +53,12 @@ class ErrorSourcesStructureTests(unittest.TestCase):
                       src, '4.5 节定义了却没有被 build_report 调用')
 
     def test_heading_numbering_is_continuous(self):
-        """4.4 误差分析 → 4.5 误差来源 → 4.6 小结，不许跳号或重号。"""
+        """4.3 误差分析 → 4.4 误差来源 → 4.5 小结，不许跳号或重号。"""
         src = _src()
         heads = re.findall(r"heading\('(4\.\d+) ", src)
+        self.assertIn('4.3', heads)
         self.assertIn('4.4', heads)
         self.assertIn('4.5', heads)
-        self.assertIn('4.6', heads)
         # 同一编号不许出现两次
         dup = {h for h in heads if heads.count(h) > 1}
         self.assertEqual(dup, set(), '4.x 标题重号：%r' % (dup,))

@@ -307,7 +307,15 @@ def generate_report(case, out_dir=None):
 
 
 def _build_into(case, out_dir):
-    """真正调 build_report 的那一层（不含缓存逻辑）。"""
+    """真正调 build_report 的那一层（不含缓存逻辑）。
+
+    ⚠ 每次真构建前把别名下缓存的 ``report`` 子模块弹掉再重载：同一进程里
+    「改写 report.py → 再生成」（test_test_infra 的注入式缓存用例）时，
+    ``importlib.import_module`` 会命中 sys.modules 里的旧模块，注入的改动
+    进不了产物，缓存明明正常却被误判成假绿。report.py 是纯 def，重载无副作用。
+    """
+    from support import load_pcal
+    sys.modules.pop('%s.report' % load_pcal(case.tool), None)
     rpt = load_module(case.tool, 'report')
     out = Path(out_dir) / 'report.docx'
     Path(out_dir).mkdir(parents=True, exist_ok=True)

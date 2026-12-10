@@ -24,6 +24,7 @@ import numpy as np
 
 from . import plotting
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import k, pm, pct, sci, sci_pm
 
 ITALIC = {'italic': True}
@@ -56,25 +57,6 @@ INTRO_IMG = os.path.join(ASSETS, '引言图.jpg')
 
 
 # ---------------------------------------------------------------- 数字格式
-
-
-def _cal_claim(analysis):
-    """摘要里关于「旋光度–浓度线性」的那半句，按标定的实际质量生成。
-
-    不能无条件写「验证旋光度与浓度呈良好线性关系」：用户 2026-11-10 这批数据
-    只有一个浓度点的静态读数，根本无从验证线性（SKILL §27：算不了就说清为什么）。
-    """
-    fit = analysis['calibration']['fit']
-    n = (fit or {}).get('n') or 0
-    if not fit:
-        return '测量不同浓度蔗糖溶液的旋光度并尝试建立标定直线，'
-    if n < 3:
-        return ('测量蔗糖溶液的旋光度作为标定参考（本次只有 %d 个浓度点，'
-                '线性关系未能独立验证）；' % n)
-    r2 = fit.get('r2')
-    if r2 is not None and r2 >= 0.999:
-        return '测量不同浓度蔗糖溶液的旋光度，验证旋光度与浓度呈良好线性关系；'
-    return '测量不同浓度蔗糖溶液的旋光度，其线性关系一般；'
 
 
 def _ll_agrees(ll, rl):
@@ -174,6 +156,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if progress:
             progress(msg)
 
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
+
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     num = Num()          # 表号/图号计数器：编号必须跟着实际条目数走（§27）
     cal = analysis['calibration']
@@ -181,7 +168,6 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     order = analysis['order']
     rl = analysis['rate_law']
     ll = analysis['loglog']
-    ainf = analysis['alpha_inf']
 
     # ---- 封面
     group = str(cfg.get('group') or '').strip()
@@ -231,45 +217,33 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     log('撰写摘要…')
     main_g = next((g for g in groups if g['label'] == (cfg.get('order_group') or '')),
                   groups[0] if groups else None)
-    abs_segs = [
-        {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验用基于机器学习的数智旋光仪监测蔗糖在盐酸催化下的水解动力学。',
-        _cal_claim(analysis),
-        '随后在 ', str(len(groups)), ' 个不同盐酸浓度下记录 ',
-        ('t', 'α_{t}–t', ITALIC),
-        ' 曲线，用积分法（尝试法）判定蔗糖的反应级数，并求各组速率常数与半衰期；'
-        '最后由 ', ('t', 'k_{1}', ITALIC), '–', ('t', 'c', ITALIC),
-        ('t', '(H^{+})', {}), ' 关系确定氢离子反应级数。',
-    ]
-    if cal['fit']:
-        abs_segs += [
-            '标定直线的 ', ('t', 'R^{2}', ITALIC), ' = %s；' % k(cal['fit']['r2'], 4),
-        ]
+    # ---- 摘要只留「方法一句 + 关键结果 ± 误差 + 级数结论」：字数按去空白
+    #      字符计（含数值与单位），标定线性、α∞ 对比、R² 逐档这些内容
+    #      第 3、4 节已经展开，不进摘要；也不写「验证了…准确可靠」这类自评。
+    _cn = {0: '零', 1: '一', 2: '二', 3: '三'}
+    _clauses = []
     if order:
-        abs_segs += [
-            '以 %s 组判定，蔗糖为 %d 级反应' % (order['group'], order['best']),
-            '（零、一、二级拟合的 ', ('t', 'R^{2}', ITALIC),
-            ' 分别为 %s、%s、%s）；'
-            % tuple(k(order['r2'][str(i)], 4) for i in (0, 1, 2)),
-        ]
+        _clauses.append('蔗糖为%s级' % (_cn.get(order['best']) or order['best']))
     if main_g and np.isfinite(main_g['k1']):
-        abs_segs += [
-            '%s 组的 ' % main_g['label'], ('t', 'k_{1}', ITALIC), ' = ',
-            sci_pm(main_g['k1'], main_g['sigma_k1']), ' s^{-1}，半衰期 ',
-            ('t', 't_{1/2}', ITALIC), ' = ',
-            pm(main_g['t_half'], main_g['sigma_t_half']), ' s；',
-        ]
+        _clauses.append(['%s 组 ' % main_g['label'], ('t', 'k_{1}', ITALIC),
+                         ' = ', sci_pm(main_g['k1'], main_g['sigma_k1']),
+                         ' s^{-1}'])
     if rl:
-        abs_segs += [
-            '非线性拟合得氢离子反应级数 ', ('t', 'n', ITALIC), ' = ',
-            _rl_n(rl), '。',
-        ]
-    if np.isfinite(ainf['measured']) and np.isfinite(ainf['theory']):
-        abs_segs += [
-            '实验测得的最终旋光度 ', ('t', 'α_{∞}', ITALIC), ' = ',
-            k(ainf['measured'], 2), '°，与由比旋光度估算的理论值 ',
-            k(ainf['theory'], 2), '° 相差 %s%%。' % pct(abs(ainf['relative'])),
-        ]
+        _clauses.append(['氢离子级数 ', ('t', 'n', ITALIC), ' = ', _rl_n(rl)])
+    abs_segs = [{'text': '摘要 ', 'bold': True, 'cjk': '黑体'}]
+    if _clauses:
+        abs_segs.append('本实验用数智旋光仪跟踪蔗糖的盐酸催化水解，'
+                        '用积分法判定级数并拟合速率常数：')
+    else:
+        abs_segs.append('本实验用数智旋光仪跟踪蔗糖的盐酸催化水解的动力学。')
+    for i, piece in enumerate(_clauses):
+        if i:
+            abs_segs.append('，')
+        if isinstance(piece, str):
+            abs_segs.append(piece)
+        else:
+            abs_segs.extend(piece)
+    abs_segs.append('。')
     rb.para(abs_segs)
     rb.para([{'text': '关键词 ', 'bold': True},
              '旋光度；蔗糖水解；一级反应；速率常数；反应级数；数智旋光仪'])
@@ -279,10 +253,12 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     rb.heading('1 引言', page_break_before=True)
     fig_intro = num.f()
     rb.para('该实验的实验目的、实验原理及实验方法如图%d所示。' % fig_intro)
+    _intro_ph = False
     if os.path.exists(INTRO_IMG):
         rb.figure(INTRO_IMG, caption='图%d  实验目的、原理及方法' % fig_intro,
                   width_cm=11.0)
     else:
+        _intro_ph = True
         for _ in range(INTRO_BLANK_LINES):
             rb.blank()
         rb.caption('图%d  实验目的、原理及方法' % fig_intro)
@@ -291,7 +267,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     rb.heading('2 实验部分^{[1]}', page_break_before=True)
     rb.heading('2.1 仪器和试剂', 2)
     rb.heading('2.1.1 仪器', 3)
-    rb.para('数智旋光仪（WXG-4 型圆盘旋光仪 + 同轴步进电机 + 相机 + 机器学习识别程序），'
+    rb.para('数智旋光仪（WXG-4 型圆盘旋光仪 + 同轴步进电机 + 相机 + 机器学习识别程序）^{[3]}，'
             '超级恒温槽，恒温水浴锅，恒温旋光管，50 mL、250 mL 容量瓶，'
             '250 mL 烧杯，25 mL 移液管，100 mL 磨口锥形瓶，100 mL 量筒，'
             '滴管，洗耳球，玻璃棒，擦镜纸。')
@@ -347,6 +323,25 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
+    if _intro_ph:
+        log('图1 为预留框（贴图预览），正式提交前请贴入预习报告照片'
+            '（或把照片放到 assets/引言图.jpg）')
+
     return out_path
 
 
@@ -454,7 +449,7 @@ def _sec_order(rb, analysis, groups, order, png_at, png_order, num):
     rb.para(['由图%d可见，盐酸浓度越高，达到相同反应进度所需的时间越短，'
              '说明该反应对氢离子为正级数；曲线本身不是直线，可以排除零级反应。'
              '但仅凭 ' % fig, ('t', 'α', ITALIC), '–', ('t', 't', ITALIC),
-             ' 曲线不能判定蔗糖的级数，下面用积分法（尝试法）作定量判断。'])
+             ' 曲线不能判定蔗糖的级数，下面用积分法（尝试法）^{[2]}作定量判断。'])
 
     rb.heading(['3.2.2 ', ('t', 'α_{0}', ITALIC), ' 与 ',
                 ('t', 'α_{∞}', ITALIC), ' 的确定'], 3)
@@ -826,6 +821,9 @@ def _sec_rate_law(rb, analysis, rl, ll, png_rate, png_log, num):
 
 
 # ---------------------------------------------------------------- 4 讨论
+# 第 4 节受绪论课第 30 页 1000 字上限约束（按去空白字符计，含式子与表题）。
+# 这里只保留「结果一览 + 实质误差讨论 + 结论」，逐组数值、拟合优度、
+# 单调性等结果陈述放在第 3 节对应的表/图旁边，4.1 只做汇总。
 def _sec_results(rb, analysis):
     groups = analysis['groups']
     rl = analysis['rate_law']
@@ -834,7 +832,7 @@ def _sec_results(rb, analysis):
     order = analysis['order']
     rb.heading('4.1 实验结果', 2)
     segs = [
-        '本实验在 %.1f ℃ 下测定了 %d 个不同盐酸浓度下蔗糖水解的 ' % (
+        '本实验在 %.1f ℃ 下测得 %d 组不同酸浓度的 ' % (
             analysis['temperature'], len(groups)),
         ('t', 'α_{t}', ITALIC), '–', ('t', 't', ITALIC), ' 曲线。',
     ]
@@ -845,70 +843,43 @@ def _sec_results(rb, analysis):
         n_cal = cal_fit.get('n') or 0
         r2_cal = cal_fit.get('r2')
         if n_cal < 3:
-            segs += [
-                '旋光度–浓度只测得 %d 个浓度点，不足以验证线性关系，'
-                '标定直线仅作参考；' % n_cal,
-            ]
+            segs += ['标定只有 %d 个浓度点，线性未经验证；' % n_cal]
         elif r2_cal is not None and r2_cal >= 0.999:
-            segs += [
-                '旋光度与蔗糖浓度的标定直线 ', ('t', 'R^{2}', ITALIC),
-                ' = %s，线性良好；' % k(r2_cal, 5),
-            ]
+            segs += ['标定直线 ', ('t', 'R^{2}', ITALIC),
+                     ' = %s，线性良好；' % k(r2_cal, 5)]
         else:
-            segs += [
-                '旋光度与蔗糖浓度的标定直线 ', ('t', 'R^{2}', ITALIC),
-                ' = %s，线性一般；' % k(r2_cal, 5),
-            ]
+            segs += ['标定直线 ', ('t', 'R^{2}', ITALIC),
+                     ' = %s，线性一般；' % k(r2_cal, 5)]
     if order:
-        segs += [
-            '以 %s 组作积分法判定，蔗糖为 %d 级反应；' %
-            (order['group'], order['best']),
-        ]
+        segs += ['积分法判定蔗糖为 %d 级；' % order['best']]
     if rl:
-        segs += [
-            '各组 ', ('t', 'k_{1}', ITALIC), ' 随 ',
-            ('t', 'c', ITALIC), ('t', '(H^{+})', {}),
-            ') 增大而增大，非线性拟合得 ', ('t', 'n', ITALIC), ' = ',
-            _rl_n(rl), '。',
-        ]
+        segs += ['非线性拟合得 ', ('t', 'n', ITALIC), ' = ', _rl_n(rl), '；']
     if ll:
         segs += [
-            'lg–lg 线性拟合得 ', ('t', 'n', ITALIC), ' = ',
+            'lg–lg 拟合 ', ('t', 'n', ITALIC), ' = ',
             pm(ll['slope'], ll['sigma_slope']),
             ('，两者一致。' if _ll_agrees(ll, rl)
-             else '，与非线性结果有差距，级数只能算初步结论。'),
+             else '，与非线性有差距，级数仅作初步结论。'),
         ]
     if np.isfinite(ainf['measured']) and np.isfinite(ainf['theory']):
         segs += [
-            '实验测得的 ', ('t', 'α_{∞}', ITALIC), ' = ',
-            k(ainf['measured'], 2), '°，理论值 ',
-            k(ainf['theory'], 2), '°，相差 %s%%，说明反应已进行完全。'
+            '实测 ', ('t', 'α_{∞}', ITALIC), ' = ', k(ainf['measured'], 2),
+            '°、理论 ', k(ainf['theory'], 2), '°，相差 %s%%，反应已完全。'
             % pct(abs(ainf['relative'])),
         ]
     rb.para(segs)
-    worst = (min(groups, key=lambda g: g['fits']['1']['r2']
-                 if g['fits'].get('1') else 0) if groups else None)
-    if worst and worst['fits'].get('1'):
-        rb.para([
-            '各组一级拟合的 ', ('t', 'R^{2}', ITALIC),
-            ' 大多在 0.999 以上，只有 %s 组较低（%s）。' %
-            (worst['label'], k(worst['fits']['1']['r2'], 4)),
-            '该组盐酸浓度最高、反应最快，取样点少且反应后期可能偏离一级，'
-            '是拟合误差较大的主要原因。',
-        ])
 
 
 def _sec_discussion(rb, analysis):
     groups = analysis['groups']
     rb.heading('4.2 实验讨论', 2)
     rb.heading('4.2.1 模型训练与零点', 3)
-    rb.para(['数智旋光仪用机器学习模型识别三分视场的明暗状态，模型训练质量直接影响'
-             '旋光零点和每个数据点的判断。若训练集中混入少量坏帧，'
-             '测量软件找到的零点可能偏离均匀暗场，使整条 ', ('t', 'α', ITALIC),
-             '–', ('t', 't', ITALIC), ' 曲线平移。'
-             '本次实验发现，只用自己录制的视频训练时零点更稳定；'
-             '也可以手动找到均匀暗场，记住它与测量软件零点的偏差，'
-             '每次测量前把电机转到该角度，相当于人工校正零点。'])
+    rb.para(['数智旋光仪靠机器学习识别三分视场的明暗，训练集混入坏帧会让'
+             '软件找到的零点偏离均匀暗场，使整条 ', ('t', 'α', ITALIC),
+             '–', ('t', 't', ITALIC),
+             ' 曲线平移。本次经验是只用自己录的视频训练零点更稳定；'
+             '也可手动定好均匀暗场，把它与软件零点的偏差记下来，'
+             '每次测量前人工校正。'])
     fastest = max(groups, key=lambda g: g['k1'] if np.isfinite(g['k1']) else -1) \
         if groups else None
     fast_txt = ('%s 组' % fastest['label']) if fastest else '反应最快的一组'
@@ -916,94 +887,71 @@ def _sec_discussion(rb, analysis):
     rb.para([
         '蔗糖浓度过高会超出旋光度–浓度线性范围，过低则反应后期 ',
         ('t', 'α−α_{∞}', ITALIC),
-        ' 很小，对数拟合对读数误差非常敏感。'
-        '本次实验所用蔗糖溶液混合后约为 %.4f g·mL^{-1}，'
+        ' 很小、对数拟合对读数误差敏感。本次混合后约为 %.4f g·mL^{-1}，'
         % analysis.get('c0', 0),
-        '对%s偏低，可能导致初始旋光度不高、后期数据点少，'
-        '从而影响该组的拟合质量。步进角过大会使采样点太少，'
-        '过小则测量时间过长、仪器稳定性要求高；经验上取 0.2~0.5° 较合适。'
-        % fast_txt,
+        '对%s偏低，初始旋光度不高、后期数据点少，影响该组拟合质量。'
+        '步进角经验上取 0.2~0.5° 较合适。' % fast_txt,
     ])
     rb.heading('4.2.3 误差来源', 3)
     rb.para([
-        '（1）旋光仪读数与模型识别误差：每个数据点的判断都可能偏移一个步进角，'
-        '对应约 1/746°；对一级拟合，随机误差主要影响斜率的不确定度。'
-        '（2）温度波动：蔗糖水解速率对温度敏感，恒温槽波动或旋光管未充分恒温'
-        '会使不同组数据之间产生系统差异。'
-        '（3）溶液配制与混合：蔗糖和盐酸的体积、浓度误差会直接进入 ',
+        '（1）读数与模型识别：每个点的判断都可能偏移一个步进角（约 1/746°），'
+        '主要进入斜率的标准误；（2）温度波动：蔗糖水解速率对温度敏感，'
+        '恒温不完全会使各组之间产生系统差异；（3）配制与混合：蔗糖和盐酸的'
+        '体积、浓度误差直接进入 ',
         ('t', 'c_{0}', ITALIC), ' 和 ', ('t', 'c', ITALIC),
-        ('t', '(H^{+})', {}), '；盐酸挥发也会使实际酸度偏低。'
-        '（4）', ('t', 'α_{∞}', ITALIC), ' 的选取：若反应未完全，实验测得的 ',
-        ('t', 'α_{∞}', ITALIC), ' 偏大，使 ',
-        ('t', 'ln(α−α_{∞})', ITALIC), ' 在高转化率区弯曲。'
-        '（5）数据组之间的差异：本实验共 %d 组数据，由小组成员分工完成，'
+        ('t', '(H^{+})', {}), '，盐酸挥发使实际酸度偏低；（4）',
+        ('t', 'α_{∞}', ITALIC), ' 的选取：反应未完全时 ',
+        ('t', 'α_{∞}', ITALIC), ' 偏大，',
+        ('t', 'ln(α−α_{∞})', ITALIC),
+        ' 在高转化率区弯曲；（5）组间差异：共 %d 组数据由成员分测，'
         % len(groups),
-        '零点、模型和计时起点不完全相同，这也是 ',
-        ('t', 'k_{1}', ITALIC), '–', ('t', 'c', ITALIC),
-        ('t', '(H^{+})', {}), ' 拟合误差的主要来源之一。',
+        '零点、模型与计时起点不完全相同，是 ', ('t', 'k_{1}', ITALIC), '–',
+        ('t', 'c', ITALIC), ('t', '(H^{+})', {}), ' 拟合误差的主要来源。',
     ])
     rb.heading('4.2.4 实验改进', 3)
-    rb.para(['（1）统一由一人完成模型训练和零点校准，或每组测量前都用同一标准管复核零点；'
-             '（2）适当提高蔗糖浓度（在标定线性范围内），使高酸浓度组也能获得足够多的'
-             '有效数据点；（3）每组至少重复两次，取斜率平均值并给出标准差；'
-             '（4）用同一批盐酸、同一恒温槽完成全部组别，减少组间系统差异；'
-             '（5）反应结束后延长恒温时间再测 ', ('t', 'α^{∞}', ITALIC),
-             '，或由多组高转化率数据外推 ', ('t', 'α^{∞}', ITALIC),
-             '；（6）在报告中同时给出非线性拟合与 ', ('t', 'lg–lg', {}),
-             ' 线性拟合的 ', ('t', 'n', ITALIC), '，互相验证。'])
+    rb.para(['（1）由同一人完成模型训练与零点校准，或每组测量前用同一标准管'
+             '复核零点；（2）在标定线性范围内适当提高蔗糖浓度；'
+             '（3）每组至少重复两次并给出标准差；（4）用同一批盐酸、'
+             '同一恒温槽完成全部组别；（5）延长反应终了的恒温时间，'
+             '或由多组高转化率数据外推 ', ('t', 'α_{∞}', ITALIC), '。'])
 
 
 def _sec_conclusion(rb, analysis):
     groups = analysis['groups']
     rl = analysis['rate_law']
     ll = analysis['loglog']
-    ainf = analysis['alpha_inf']
     order = analysis['order']
     rb.heading('4.3 实验结论', 2)
-    # 开头这句「旋光度与浓度呈良好的线性关系」必须按标定实际质量分支：
-    # 本次只有 1 个浓度点，凭什么都验证不了线性（§27 不允许把「没测」写成「测得好」）。
+    # 开头那句对标定线性关系的判断必须按实际质量分支：只有 1 个浓度点时
+    # 凭什么都验证不了线性（§27 不允许把「没测」写成「测得好」）。
     cal_fit = analysis['calibration']['fit']
     n_cal = (cal_fit or {}).get('n') or 0
     if cal_fit and n_cal >= 3 and (cal_fit.get('r2') or 0) >= 0.999:
-        head = ('本实验用数智旋光仪监测了蔗糖在盐酸催化下的水解过程。'
-                '旋光度与蔗糖浓度呈良好的线性关系；')
+        head = '本实验用数智旋光仪测定了蔗糖盐酸催化水解的动力学，标定线性良好；'
     elif cal_fit and n_cal >= 3:
-        head = ('本实验用数智旋光仪监测了蔗糖在盐酸催化下的水解过程。'
-                '旋光度与蔗糖浓度的线性关系一般；')
+        head = '本实验用数智旋光仪测定了蔗糖盐酸催化水解的动力学，标定线性一般；'
     else:
-        head = ('本实验用数智旋光仪监测了蔗糖在盐酸催化下的水解过程。'
-                '本次标定只测得 %d 个浓度点，尚不足以独立验证旋光度与浓度的'
-                '线性关系；' % n_cal)
+        head = ('本次标定只有 %d 个浓度点，线性未经验证；' % n_cal)
     segs = [head]
     if order:
         segs += ['用积分法判定蔗糖为 %d 级反应；' % order['best']]
     if rl:
         segs += [
             '由 ', ('t', 'k_{1}', ITALIC), '–', ('t', 'c', ITALIC),
-            ('t', '(H^{+})', {}), ' 非线性拟合得氢离子反应级数 ',
-            ('t', 'n', ITALIC), ' = ', _rl_n(rl), '，',
-        ]
-    if ll:
-        segs += [
-            'lg–lg 线性拟合得 ', ('t', 'n', ITALIC), ' = ',
-            pm(ll['slope'], ll['sigma_slope']),
-            ('，两者一致；' if _ll_agrees(ll, rl)
-             else '，与非线性结果有差距；'),
+            ('t', '(H^{+})', {}), ' 拟合得 ', ('t', 'n', ITALIC), ' = ',
+            _rl_n(rl),
+            ('（lg–lg 拟合 %s，两者一致）；'
+             % pm(ll['slope'], ll['sigma_slope']) if ll and _ll_agrees(ll, rl)
+             else '；'),
         ]
     order_label = order['group'] if order else None
     main_g = next((g for g in groups if g['label'] == order_label),
                   groups[0] if groups else None)
     if main_g and np.isfinite(main_g['k1']):
         segs += [
-            '%s 组的速率常数 ' % main_g['label'],
-            ('t', 'k_{1}', ITALIC), ' = ',
+            '%s 组 ' % main_g['label'], ('t', 'k_{1}', ITALIC), ' = ',
             sci_pm(main_g['k1'], main_g['sigma_k1']), ' s^{-1}，半衰期 ',
             ('t', 't_{1/2}', ITALIC), ' = ',
-            pm(main_g['t_half'], main_g['sigma_t_half']), ' s；',
-        ]
-    if np.isfinite(ainf['measured']) and np.isfinite(ainf['theory']):
-        segs += [
-            '实验测得的最终旋光度 ', k(ainf['measured'], 2),
-            '° 与理论值 ', k(ainf['theory'], 2), '° 相符。',
+            pm(main_g['t_half'], main_g['sigma_t_half']), ' s。',
         ]
     rb.para(segs)

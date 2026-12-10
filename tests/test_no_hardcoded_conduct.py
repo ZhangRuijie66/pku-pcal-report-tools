@@ -71,7 +71,8 @@ class _Base(unittest.TestCase):
             data.get('solutions', {}).pop(k, None)
         cfg = self.ana.default_config()
         cfg.update({'student_name': '测试', 'student_id': '000',
-                    'group': '3', 'group_no': '8', 'date': '2026/11/27'})
+                    'group': '3', 'group_no': '8', 'date': '2026/11/27',
+                    'room_temp': 25.0, 'pressure': 101.3})
         a = self.ana.Analysis(copy.deepcopy(cfg))
         a.data = data
         a.compute()

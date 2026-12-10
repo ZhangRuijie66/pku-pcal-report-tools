@@ -46,6 +46,10 @@ def default_config():
         'room_temp_2': 19.1,
         'pressure_1': 101.5,
         'pressure_2': 101.8,
+        # 封面守门（report_check.cover_guard）看的是这两个单键；
+        # 本实验两周各记一次，导出前由 sync_cover() 用第一次的实测值满足守门。
+        'room_temp': None,
+        'pressure': None,
         # ---- 数据与处理
         'data_dir': DEFAULT_DATA_DIR,
         # 数据文件映射：{槽位 key: 相对 data_dir 的 txt 路径（或绝对路径）}。
@@ -83,6 +87,7 @@ def default_config():
 PERSIST_KEYS = (
     'student_name', 'student_id', 'group', 'group_no', 'partner_name', 'date',
     'room_temp_1', 'room_temp_2', 'pressure_1', 'pressure_2',
+    'room_temp', 'pressure',
     'data_dir', 'file_map', 'smooth_window', 'stray', 'stray_mode', 'stray_a3',
     'path_cm', 'anchor_pad', 'voigt_peaks',
     'molecule_default', 'conc_pick', 'beer_concs', 'box_a', 'box_n_B1', 'box_n_B2',
@@ -109,8 +114,17 @@ def merge_saved(cfg, saved):
     return cfg
 
 
+def sync_cover(cfg):
+    """封面守门用的 room_temp/pressure 由两周实测值派生（缺则保持空）。"""
+    for derived, first in (('room_temp', 'room_temp_1'),
+                          ('pressure', 'pressure_1')):
+        if cfg.get(first) not in (None, ''):
+            cfg[derived] = cfg[first]
+    return cfg
+
+
 def default_config_with_saved(saved):
-    return merge_saved(default_config(), saved)
+    return sync_cover(merge_saved(default_config(), saved))
 
 
 def _num(v, default=0.0):

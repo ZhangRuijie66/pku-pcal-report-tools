@@ -506,6 +506,7 @@ async function doExport() {
     });
     busy(false);
     setStatus('已生成报告');
+    persistConfigOnExport(readConfig());
     const logs = (r.logs || []).slice(-3).join('；');
     toast('已生成：' + r.path, 7000);
     if (window.PcalDraft) PcalDraft.clear();
@@ -516,6 +517,17 @@ async function doExport() {
     setStatus('生成失败：' + e.message, 'err');
     toast('生成失败：' + e.message, 5000);
   }
+}
+
+/* 导出成功后顺手把当前配置落盘为默认（settings.json），下次打开自动填回，
+   封面七项不必重填；失败静默，不影响已生成的报告。 */
+async function persistConfigOnExport(cfg) {
+  try {
+    await api('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: cfg }),
+    });
+  } catch (e) { /* 落盘失败不影响已生成的报告 */ }
 }
 
 async function saveDefault() {

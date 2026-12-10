@@ -35,6 +35,7 @@ from pcal import gcalc_bridge                    # noqa: E402
 from pcal.jsonutil import core_json_dumps
 from pcal import plotting                        # noqa: E402
 from pcal import uv                              # noqa: E402
+from pcal import analysis                        # noqa: E402
 from pcal import report as rpt                   # noqa: E402
 from pcal import profile
 from pcal import workspace
@@ -150,7 +151,8 @@ def _config_from(payload=None):
     cfg = default_config_with_saved(load_settings())
     if payload:
         cfg = _coerce(cfg, payload)
-    return cfg
+    # 界面上改了室温/压强（两周各一次）后，守门用的单键要跟上
+    return analysis.sync_cover(cfg)
 
 
 def _analysis(cfg, force=False):

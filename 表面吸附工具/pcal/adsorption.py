@@ -50,6 +50,23 @@ GAMMA_WATER = {
 # 正丁醇饱和吸附时的分子截面积文献值（用于讨论，nm²）
 Q_LITERATURE = 0.30
 
+#: 报告版本：'lite' 简写版（4 结果与结论：实验结果末尾一段简短讨论 +
+#: 实验结论，不单列讨论小节；绪论课第 39 页 pairing，本实验默认交简写版、
+#: 化学动力学交完整版，简写版讨论部分不要求写、该部分成绩按满分计）；
+#: 'full' 完整版（4 结果与讨论：实验结果 / 实验讨论 / 实验结论）。
+REPORT_VERSIONS = ('lite', 'full')
+REPORT_VERSION_LABEL = {'lite': '简写版', 'full': '完整版'}
+
+
+def report_version_of(cfg):
+    """把配置里的 report_version 归一化成 REPORT_VERSIONS 内的值。
+
+    只认 'full'，其它（缺键、空串、乱填）一律 'lite'——本实验默认简写版，
+    与磁化率工具「只认 lite、其余 full」的写法互为镜像（口径同源）。
+    """
+    return ('full' if str((cfg or {}).get('report_version') or 'lite') == 'full'
+            else 'lite')
+
 
 def gamma_water_default(temp_c):
     """按温度线性插值纯水表面张力（CRC 表 6-5，0~100 ℃ 每 2 ℃ 一档）。
@@ -735,6 +752,7 @@ def analyze(data, cfg=None):
     return dict(bubble=bubble, plate=plate, comparison=comparison,
                 warnings=warnings, q_literature=Q_LITERATURE,
                 axis=bubble['axis'],
+                report_version=report_version_of(cfg),
                 height=dict(bubble.get('height') or {},
                             estimate=estimate_height_sum(data)),
                 config=dict(cfg))

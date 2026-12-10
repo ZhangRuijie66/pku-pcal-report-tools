@@ -65,6 +65,11 @@ class BodyTooLarge(ValueError):
 PERSIST_KEYS = ['student_name', 'student_id', 'group', 'group_no',
                 'date', 'room_temp', 'pressure', 'data_dir', 'report_version']
 
+# 空壳数据（所有读数为 null）导出报告的醒目告警：不拦截导出（可能要导
+# 模板看版式），只随 /api/export 回包的 warnings 走前端警示色提示。
+EMPTY_EXPORT_WARNING = ('当前磁化率数据为空壳（所有读数为 null），'
+                        '导出的将是示例/空报告，请先录入真实读数。')
+
 
 def _tool_default_data_dir():
     """默认数据目录：固定 ``<工具>/data``（不存在也没关系，写盘时自动建）。
@@ -658,15 +663,14 @@ class Handler(BaseHTTPRequestHandler):
                 if key in cfg:
                     cfg[key] = value
             data = payload.get('data', _current_data())
-            # 空数据导出：报告通篇是「—」，对用户没意义——挡在最前面给一句人话。
-            if magnetic.is_empty_data(data):
-                self._json({'ok': False, 'error': '还没有可导出报告的数据：'
-                            '称量表是空的。请先点「载入示例数据」，'
-                            '或在数据表里录入/回读数据。'}, 400)
-                return
+            # 空壳数据（所有读数为 null）：不强制拦截——用户可能要导出模板
+            # 看版式；改为照常生成，但回包带醒目 warnings，前端以警示色呈现。
+            _empty = magnetic.is_empty_data(data)
+            logs = []
             try:
-                out_path, an = _export(cfg, data, progress=lambda msg: print(msg))
-                self._json({'ok': True, 'path': out_path})
+                out_path, an = _export(cfg, data, progress=logs.append)
+                self._json({'ok': True, 'path': out_path, 'logs': logs,
+                            'warnings': [EMPTY_EXPORT_WARNING] if _empty else []})
             except Exception as e:
                 traceback.print_exc()
                 self._json({'ok': False, 'error': str(e)}, 500)

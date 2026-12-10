@@ -27,6 +27,7 @@ from docx.shared import Cm
 
 from . import plotting
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import k, pm, sci, sci_pm
 
 ITALIC = {'italic': True}
@@ -161,6 +162,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         if progress:
             progress(msg)
 
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
+
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
 
     # 报告版本：简写版不单列 4.2 实验讨论（绪论课第 39 页，讨论部分按满分计）。
@@ -200,37 +206,27 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     # ⚠ 「摘要」是**正文段落的加粗标签**，不是标题：早先写成 rb.heading('摘要', 1)
     # 会让 PDF 书签首项变成「摘要」、与「1 引言」同级（审计 B P1-5）。
     # 其余 10 个模块都是 {'text': '摘要 ', 'bold': True, 'cjk': '黑体'} 这种写法。
+    # 摘要内容（绪论课第 30 页 ≤100 字）：方法一句 + 主要结果 + 一句结论。
+    # 结果只报未知样——莫尔盐是标定用的已知标样、不是测量结果，其余已知
+    # 样品正文表 3 已有，摘要不再逐个罗列，也不写「验证了方法的可靠性」
+    # 这类绝对化结论。
     samples = analysis['samples']
-    sample_names = list(samples.keys())
-
-    # 摘要内容（片段列表：χ_m / μ_B 必须走真下标，不能拼成普通字符串）
     abs_segs = [
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验采用古埃磁天平法测定了莫尔盐、硫酸铜、亚铁氰化钾等物质的磁化率。'
-        '以莫尔盐为标准样品标定仪器常数，在室温条件下测量了各样品在不同励磁电流下的'
-        '质量变化，计算出各样品的比磁化率、摩尔磁化率、分子磁矩及未成对电子数。'
+        '本实验用古埃磁天平法，以莫尔盐为标准样品测定各样品的'
+        '比磁化率与摩尔磁化率。',
     ]
-
-    # 添加主要结果
-    for name in sample_names:
-        s = samples[name]
-        if s['chi_m'] is None:
-            continue
-        abs_segs += [
-            '实验测得%s的摩尔磁化率为 ' % name,
-            ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m']), ' m^{3}·mol^{-1}',
-        ]
-        # χ_m < 0 是反磁性物质（如 K₄Fe(CN)₆·3H₂O）：没有永久磁矩，
-        # 不能印成「分子磁矩为 0」——那是把反磁性说成「磁矩为零的顺磁体」。
-        if s['mu'] is None:
-            abs_segs.append(
-                '（小于 0，为反磁性物质，无永久磁矩、未成对电子数为 0）。')
-            continue
-        abs_segs += ['，分子磁矩为 ', '%.3f' % s['mu'], *MU_B_SEGS,
-                     '，未成对电子数约为 %.1f。' % s['n']]
-
-    abs_segs.append('实验结果与理论预期基本吻合，验证了古埃磁天平法的可靠性。')
-
+    u5 = (analysis['by_sample'].get('未知样') or {}).get(5.0)
+    u6 = (analysis['by_sample'].get('未知样') or {}).get(6.0)
+    _u = u5 if (u5 and u5['chi_mass'].get(3.0) is not None) else u6
+    chi_u = _u['chi_mass'].get(3.0) if _u else None
+    if chi_u is not None:
+        abs_segs += ['未知样的比磁化率为 ', sci(chi_u), ' m^{3}·kg^{-1}']
+        rsd = _u['rsd'].get(3.0)
+        if rsd is not None:
+            abs_segs.append('（两次平行 RSD %.2f%%）' % (rsd * 100))
+        abs_segs.append('，其值为正，属顺磁性物质。' if chi_u > 0
+                        else '，其值为负，属反磁性物质。')
     rb.para(abs_segs)
     rb.para([('关键词', {'bold': True}), ' 磁化率；古埃磁天平；未成对电子数；摩尔磁化率'])
     log('摘要已生成')
@@ -506,5 +502,20 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     # ---- 保存
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
     log('报告已保存：%s' % out_path)
     return out_path

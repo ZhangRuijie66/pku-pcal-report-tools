@@ -4,9 +4,10 @@
 const $ = (id) => document.getElementById(id);
 const state = { config: null, defaults: null, data: null, result: null };
 
-function toast(msg, ms = 3000) {
+function toast(msg, ms = 3000, warn = false) {
   const t = $('toast');
   t.textContent = msg;
+  t.classList.toggle('warn', !!warn);
   t.classList.add('show');
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.remove('show'), ms);
@@ -639,6 +640,17 @@ async function importTable(file = null) {
   }
 }
 
+/* 导出成功后顺手把当前配置落盘为默认（settings.json），下次打开自动填回，
+   封面七项不必重填；失败静默，不影响已生成的报告。 */
+async function persistConfigOnExport(cfg) {
+  try {
+    await api('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: cfg }),
+    });
+  } catch (e) { /* 落盘失败不影响已生成的报告 */ }
+}
+
 async function saveDefault() {
   try {
     const s = await api('/api/config', {
@@ -662,9 +674,20 @@ async function exportReport() {
     });
     busy(false);
     if (window.PcalDraft) PcalDraft.clear();
-    toast('已生成：' + r.path, 7000);
+    persistConfigOnExport(readConfig());
+    // 空壳数据不再拦截导出，但回包带 warnings：警示色 toast + 写进状态栏，
+    // 让用户知道这次导出的将是示例/空报告。
+    const warns = r.warnings || [];
+    const logs = (r.logs || []).slice(-3).join('；');
     setStatus('报告已生成：' + r.path);
-    alert('报告已生成：\n' + r.path);
+    if (warns.length) {
+      toast('⚠ ' + warns.join(' '), 9000, true);
+    } else {
+      toast('已生成：' + r.path, 7000);
+    }
+    alert('报告已生成：\n' + r.path
+      + (warns.length ? '\n\n⚠ ' + warns.join('\n⚠ ') : '')
+      + (logs ? '\n\n' + logs : ''));
   } catch (e) {
     busy(false);
     toast('生成失败：' + e.message, 7000);

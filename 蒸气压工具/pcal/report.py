@@ -26,6 +26,7 @@ from docx.shared import Cm
 
 from . import plotting
 from .docxkit import ReportBuilder
+from . import report_check
 from .sigfig import k, val, unc, pm, pct
 
 ITALIC = {'italic': True}
@@ -91,6 +92,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     def log(msg):
         if progress:
             progress(msg)
+
+    # 绪论课第 41 页：封面七项缺一不得分，导出前拦截（前端回 400 + toast）。
+    _cover_guard = report_check.cover_guard_message(cfg)
+    if _cover_guard:
+        raise ValueError(_cover_guard)
 
     rb = ReportBuilder(template_path, cover_tail_blanks=cover_tail_blanks)
     water = analysis['water']
@@ -174,30 +180,28 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     # ================================================================ 摘要
     log('撰写摘要…')
-    abs_segs = [{'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-                '本实验用动态法测定了不同外压下纯水的沸点，用静态法测定了环己烷'
-                '在不同外压下气液平衡的温度，经克拉贝龙-克劳修斯方程线性拟合，'
-                '求得常压沸点、摩尔蒸发焓与摩尔蒸发熵。']
-    for m in liquids:
-        f = m['fit']
-        abs_segs += [
-            '%s的 ' % m['name'], ('t', 'T_{b}', ITALIC), ' = (%s) K、'
-            % pm(f['tb'], f['sigma_tb']),
-            ('t', 'Δ_{vap}H_{m}', ITALIC), ' = (%s) kJ·mol^{-1}、'
-            % pm(f['dh_kJ'], f['sigma_dh_kJ']),
-            ('t', 'Δ_{vap}S_{m}', ITALIC), ' = (%s) J·mol^{-1}·K^{-1}；'
-            % pm(f['ds'], f['sigma_ds']),
-        ]
+    # ---- 摘要只留「方法一句 + 关键结果 ± 误差 + 一句结论」：
+    #      字数按去空白后的字符计（含数值与单位），文献对比、偏差来源这些
+    #      内容第 4 节已经完整写过，摘要里不再重复。判断一律按实测数据生成。
+    _how = '、'.join('%s测%s' % (m.get('method') or '法', m['name'])
+                     for m in liquids)
+    _lead = ('本实验用%s的饱和蒸气压，拟合克拉贝龙-克劳修斯方程得摩尔蒸发焓' % _how) \
+        if _how else '本实验拟合克拉贝龙-克劳修斯方程得摩尔蒸发焓'
+    abs_segs = [{'text': '摘要 ', 'bold': True, 'cjk': '黑体'}, _lead]
     if liquids:
-        names = '、'.join(m['name'] for m in liquids)
-        rels = ' 与 '.join(signed_pct(m['rel_dh_p']) for m in liquids)
-        abs_segs += ['与文献值相比，%s摩尔蒸发焓的相对偏差分别为 %s。'
-                     % (names, rels)]
-    hot = [m for m in liquids if m['rel_tb_p'] > 0]
-    if hot:
-        abs_segs.append('%s的常压沸点存在系统性正偏差，可能与测温系统的固有误差'
-                        '有关。' % '、'.join(m['name'] for m in hot))
-    abs_segs.append('最后将蒸发熵与楚顿规则进行了比较。')
+        abs_segs.append('、'.join('(%s)' % pm(m['fit']['dh_kJ'],
+                                              m['fit']['sigma_dh_kJ'])
+                                  for m in liquids) + ' kJ·mol^{-1}')
+    _tv = '、'.join(
+        '%s%s' % (m['name'],
+                  '符合' if (m.get('ds_minus_trouton') is not None and
+                             abs(m['ds_minus_trouton']) <= 0.15 * trouton)
+                  else '偏离')
+        for m in liquids if m['fit'].get('ds') is not None)
+    if _tv:
+        abs_segs.append('；%s楚顿规则。' % _tv)
+    else:
+        abs_segs.append('。')
     rb.para(abs_segs)
     rb.para([{'text': '关键词 ', 'bold': True},
              '饱和蒸气压；克拉贝龙-克劳修斯方程；摩尔蒸发焓；楚顿规则；环己烷'])
@@ -212,6 +216,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         for _ in range(INTRO_BLANK_LINES):
             rb.blank()
         rb.caption('图1  实验目的、原理及方法')
+        log('⚠ 图1 为预留框：提交前请贴入预习报告照片'
+            '（或把照片放到 assets/引言图.jpg）')
 
     # ================================================================ 2 实验部分
     rb.heading('2 实验部分^{[1]}', page_break_before=True)
@@ -278,6 +284,21 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     log('写入 docx…')
     rb.save(out_path)
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
+    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    for _w in report_check.audit_docx(out_path):
+        log(_w)
+    _n_abs = report_check.abstract_chars(out_path)
+    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
+        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
+        # 这次的 docx，避免超限稿被顺手拿去提交。
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
+                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+
     return out_path
 
 
@@ -524,6 +545,9 @@ def _sec_shift(rb, m, idx):
 
 
 # ---------------------------------------------------------------- 4 误差分析
+# 第 4 节正文（含式子里的字符）受绪论课第 30 页 1000 字上限约束，
+# 所以这里的写法是「式子/表给数、正文只留判断与机理」：
+# 文献值、测得值、相对误差都由式子和 4.4 的汇总表承载，正文不再复述。
 def _sec_error(rb, m, p1, idx):
     f = m['fit']
     name = m['name']
@@ -534,19 +558,16 @@ def _sec_error(rb, m, p1, idx):
     dh_p = val(f['dh_kJ'], f['sigma_dh_kJ'])
 
     rb.heading('4.%d %s的误差分析' % (idx, name), 2)
-    rb.heading('4.%d.1 常压沸点（%.1f kPa）' % (idx, p1), 3)
-    rb.para(['%s的常压沸点为 %s K，测定结果为 ' % (name, lit_tb),
-             ('t', 'T_{b}', ITALIC), ' = (%s) K，' % pm(f['tb'], f['sigma_tb']),
-             '则测定结果的相对误差为：'], keep_next=True)
+    rb.heading('4.%d.1 常压沸点' % idx, 3)
+    rb.para(['文献值 %s K，测定 ' % lit_tb,
+             ('t', 'T_{b}', ITALIC), ' = (%s) K，相对误差：'
+             % pm(f['tb'], f['sigma_tb'])],
+            keep_next=True)
     rb.equation(r'E_{r}(T_{b})=\frac{%s-%s}{%s}\times100\%%=%s\%%'
                 % (tb_p, lit_tb, lit_tb, signed_pct(m['rel_tb_p'])[:-1]))
-    # ⚠ 这里原来无条件写「说明测定结果与真值符合较好」，只有
-    # `if m['rel_tb_p'] > 0.2` 才补一段说明 —— **只判正值**。
-    # 实测环己烷 rel = −0.207%（353.166 vs 353.9），绝对值已超 0.2%，
-    # 但条件为假 → 整段误差说明被跳过，报告一边印出 −0.21% 的误差
-    # 一边说「符合较好」，且对它没有任何解释（而水的 +0.28% 有一整段）。
-    #
-    # 改成：先按 |rel| 分档给判断，再按**实际方向**给说明。
+    # ⚠ 旧版这里无条件写「说明测定结果与真值符合较好」，只判正值不判绝对值，
+    # 于是印出 −0.21% 也照样说「符合较好」。现在先按 |rel| 分档给判断，
+    # 再按**实际方向**给机理说明。
     _rel = float(m['rel_tb_p'])
     _abs_rel = abs(_rel)
     _dir = '正' if _rel > 0 else '负'
@@ -554,98 +575,78 @@ def _sec_error(rb, m, p1, idx):
     _TOL = 0.2
 
     if _abs_rel <= _TOL:
-        _verdict = ('说明测定结果与真值符合较好'
-                    '（相对误差 %s 在 %.1f%% 以内）。'
-                    % (signed_pct(_rel), _TOL))
+        _verdict = ('该偏差在 %.1f%% 以内，结果与真值符合较好；' % _TOL)
     else:
-        _verdict = ('测定结果与真值的相对误差为 %s，偏%s，'
-                    '超出 %.1f%% 的容差，需要说明来源。'
-                    % (signed_pct(_rel), _dir, _TOL))
-    rb.para(_verdict + '不确定度的计算过程表明其主要来自拟合直线斜率和截距'
-                       '的误差，与实验仪器和操作的关系较小。')
+        _verdict = '该偏差超出 %.1f%% 容差；' % _TOL
+    rb.para(_verdict + '不确定度主要来自拟合斜率与截距的标准误。')
 
     if _abs_rel > _TOL:
-        atm_txt = ''
-        if m.get('atm_avg'):
-            atm_txt = ('大气压下的沸点（完全由实验直接测得）为 %s K，同样存在'
-                       '%s偏差，说明该偏差来自实验本身而不是计算过程。'
-                       % (k(m['atm_avg']['t'] + 273.15, 2), _dir))
+        # 直接测得的大气压沸点是否同向偏移，是「实验 vs 计算」最硬的证据。
+        _atm = ('直接测得的大气压沸点（%s K）同样偏%s，'
+                % (k(m['atm_avg']['t'] + 273.15, 2), _dir)
+                ) if m.get('atm_avg') else ''
         # 温度偏差方向的物理解释：正偏差来自探头/读数未校准；
         # 负偏差通常来自沸腾滞后或探头响应不足（示数追不上真实沸点）。
         if _rel > 0:
-            _mech = ('实验中液体沸腾后温度示数难以立刻稳定（过热效应），'
-                     '但它影响的是波动幅度而不是单向偏差；'
-                     '更可能的原因是温度测量系统存在固有正偏差，'
-                     '即探头或读数系统未校准导致的系统误差。')
+            _core = ('最可能是测温系统未校准的固有正偏差'
+                     '（过热只放大波动）。')
         else:
-            _mech = ('更可能是温度示数偏低：沸腾刚建立时探头尚未跟上体系'
-                     '温度（响应滞后），或读数时液体已停止剧烈沸腾、'
-                     '局部温度回落；也可能是探头校准偏低。'
-                     '这类偏差方向与正偏差相反，同样属于系统误差。')
-        rb.para('对于%s的相对误差，' % _dir + atm_txt + _mech)
+            _core = ('更可能是探头响应滞后、'
+                     '或读数时沸腾减弱使示数偏低。')
+        if _atm:
+            rb.para(_atm + '说明偏差来自实验而非计算，' + _core)
+        else:
+            rb.para('该偏差属于系统误差，' + _core)
         if m['key'] == 'water' and m.get('shift'):
             f2 = m['shift']['fit']
             dh2_p = val(f2['dh_kJ'], f2['sigma_dh_kJ'])
             better = abs(float(dh2_p) - lit['dh']) < abs(float(dh_p) - lit['dh'])
-            rb.para(['这一系统偏差对摩尔蒸发焓的影响在 3.%d.4.4 的复算中'
-                     '可以直接看到：把每个数据点的温度减去 %.1f ℃ 后，'
+            rb.para(['3.%d.4.4 复算显示：各点温度减去 %.1f ℃ 后，摩尔蒸发焓从 '
                      % (idx, m['shift']['shift']),
-                     '摩尔蒸发焓从 (%s) 变为 (%s) kJ·mol^{-1}%s，'
+                     '(%s) 变为 (%s) kJ·mol^{-1}%s。'
                      % (pm(f['dh_kJ'], f['sigma_dh_kJ']),
                         pm(f2['dh_kJ'], f2['sigma_dh_kJ']),
-                        '，与文献值更加接近' if better else ''),
-                     '说明蒸发焓%s误差主要来自温度的%s偏差。' % (_dir, _dir)])
+                        '，更接近文献值' if better else '')])
 
     rb.heading('4.%d.2 摩尔蒸发焓' % idx, 3)
     if m['key'] == 'water':
-        src = '查询手册^{[2]}，水在 82~100 ℃ 之间的平均摩尔蒸发焓为 %s kJ·mol^{-1}。' \
-            % lit_dh
+        src = '手册值^{[2]}（82~100 ℃ 平均）为 %s kJ·mol^{-1}：' % lit_dh
     else:
-        src = '查询文献^{[3]}，环己烷在 58~80.7 ℃ 之间的平均摩尔蒸发焓为 %s kJ·mol^{-1}。' \
-            % lit_dh
-    rb.para([src, '则测定结果的相对误差为：'], keep_next=True)
+        src = '文献值^{[3]}（58~80.7 ℃ 平均）为 %s kJ·mol^{-1}：' % lit_dh
+    rb.para(src, keep_next=True)
     rb.equation(r'E_{r}(\Delta_{vap}H_{m})=\frac{%s-%s}{%s}\times100\%%=%s\%%'
                 % (dh_p, lit_dh, lit_dh, signed_pct(m['rel_dh_p'])[:-1]))
     if m['rel_dh_p'] > 0 and m['key'] == 'water' and m.get('shift'):
         # 1/T 里的 T 是热力学温度（变量）→ 斜体，与 3.x.3 节同一写法。
-        rb.para(['该误差主要来自温度的正偏差：每个数据点温度偏高使 ',
-                 ('t', '1/T', ITALIC),
-                 ' 非线性地偏低，拟合直线斜率的绝对值偏大，蒸发焓偏高'
-                 '（见 3.%d.4.4 的复算）。' % idx])
+        rb.para(['蒸发焓的正偏差来自温度偏高使 ', ('t', '1/T', ITALIC),
+                 ' 非线性偏低、斜率绝对值偏大（见 3.%d.4.4）。' % idx])
     else:
-        rb.para('该误差主要来自拟合过程，实验操作对误差的影响较小。')
+        rb.para('该偏差主要由拟合过程引入，实验操作的贡献较小。')
 
 
 def _sec_trouton(rb, liquids, trouton):
-    rb.heading('4.3 与楚顿规则的比较分析', 2)
-    rb.para(['楚顿规则表述为^{[4]}：在标准沸点下，许多非极性液体的摩尔蒸发熵'
-             '近似为一个常数，', ('t', 'Δ_{vap}S_{m}', ITALIC),
-             ' ≈ %d J·mol^{-1}·K^{-1}。' % int(round(trouton))])
+    rb.heading('4.3 与楚顿规则的比较', 2)
+    rb.para(['楚顿规则^{[4]}：标准沸点下非极性液体的 ',
+             ('t', 'Δ_{vap}S_{m}', ITALIC),
+             ' 近似为常数，约 %d J·mol^{-1}·K^{-1}。' % int(round(trouton))])
+    # 判断按实测 |ΔvapSm − 楚顿值| 生成，不预设哪支液体一定符合。
+    _vals, _words = [], []
     for m in liquids:
         f = m['fit']
         diff = m.get('ds_minus_trouton')
         good = diff is not None and abs(diff) <= 0.15 * trouton
-        word = '与楚顿规则符合较好' if good else '显著偏离楚顿规则'
-        rb.para(['由测定结果：%s的摩尔蒸发熵为 ' % m['name'],
-                 ('t', 'Δ_{vap}S_{m}', ITALIC), ' = (%s) J·mol^{-1}·K^{-1}，%s。'
-                 % (pm(f['ds'], f['sigma_ds']), word)])
-    rb.para('这是符合预期的。楚顿规则的物理基础是：对于简单液体，蒸发过程可以'
-            '看作分子从有一定有序度的凝聚相进入高度无序的气相，只要分子间作用力'
-            '以范德华力为主，这种无序度的增加对不同分子是相近的。环己烷是典型的'
-            '非极性、近似球形的分子，液相中主要存在色散力，蒸发熵仅来源于体积'
-            '膨胀和平动自由度的增加，所以符合楚顿规则。反之，水分子之间存在'
-            '强烈的氢键，氢键网络形成高度有序的三维结构，蒸发过程除体积膨胀外'
-            '还要破坏这部分有序结构，额外的熵增使水的摩尔蒸发熵显著大于楚顿'
-            '规则的经验值。')
+        _vals.append('%s (%s)' % (m['name'], pm(f['ds'], f['sigma_ds'])))
+        _words.append('%s%s' % (m['name'], '符合' if good else '显著偏离'))
+    rb.para(['测定值：', ('t', 'Δ_{vap}S_{m}', ITALIC), ' = ', '、'.join(_vals),
+             ' J·mol^{-1}·K^{-1}：', '、'.join(_words), '。'])
+    rb.para('环己烷非极性、近球形，液相以色散力为主，蒸发熵主要来自体积'
+            '膨胀与平动自由度，故与楚顿规则相符；水分子间存在强氢键，蒸发时'
+            '还要破坏有序的氢键网络，额外熵增使其明显偏高。')
 
 
 def _sec_summary(rb, liquids, tbl_no):
     rb.heading('4.4 小结', 2)
-    rb.para(['本实验分别通过动态法和静态法测定了水和环己烷在不同饱和蒸气压下的'
-             '沸点，得到一系列 ', ('t', 'p', ITALIC), '–', ('t', 'T', ITALIC),
-             ' 数据点。基于克拉贝龙-克劳修斯方程对 '] + SEG_LNPP + [
-        '–', ('t', '1/T', ITALIC),
-        ' 作线性回归，由拟合直线求得各热力学量，结果汇总于表%d。' % tbl_no])
+    rb.para(['热力学量汇总于表%d。' % tbl_no])
     rows = []
     for m in liquids:
         f = m['fit']
@@ -661,59 +662,17 @@ def _sec_summary(rb, liquids, tbl_no):
               'Δ_{vap}S_{m} / (J·mol^{-1}·K^{-1})', '蒸发焓相对偏差'],
              rows, widths_cm=[1.6, 3.0, 3.7, 4.2, 2.9], keep_together=True)
 
-    # ⚠ 这里原来是一整段**纯字符串**：
-    #     「其中环己烷的各热力学量与文献值符合较好；水的常压沸点与蒸发焓存在
-    #       系统性正偏差……环己烷的摩尔蒸发熵与楚顿规则符合较好，水则因氢键
-    #       网络而显著偏高。」
-    # 三个判断全是写死的：换数据（比如某次水的偏差很小、或扩展成三种液体）
-    # 这句话立刻自相矛盾。现在改成**按实测偏差分档生成**，
-    # 并且「显著偏高」也用实际偏差判断，不再预设水的行为。
-    _by_key = {m['key']: m for m in liquids}
-    _verdicts = []
-    for m in liquids:
-        _f = m['fit']
-        _rdh = abs(float(m['rel_dh_p']))
-        _tab = abs(float(m['rel_tb_p']))
-        # 判据：蒸发焓与沸点的相对偏差都在 1% 以内算「符合较好」
-        if _rdh <= 1.0 and _tab <= 1.0:
-            _v = '%s的热力学量与文献值符合较好（蒸发焓偏差 %s）' % (
-                m['name'], signed_pct(m['rel_dh_p']))
-        else:
-            _bits = []
-            if _tab > 1.0:
-                _bits.append('常压沸点偏差 %s' % signed_pct(m['rel_tb_p']))
-            if _rdh > 1.0:
-                _bits.append('蒸发焓偏差 %s' % signed_pct(m['rel_dh_p']))
-            _v = '%s存在偏差（%s）' % (m['name'], '、'.join(_bits))
-        _verdicts.append(_v)
+    # ⚠ 旧版这里有三段写死的判断（谁「符合较好」、谁「显著偏高」、偏差来自哪里），
+    # 换数据就自相矛盾。现在只留一句收尾：偏差量级、方向和主体都取自实测结果，
+    # 具体来源在 4.1/4.2 已经论证，这里只指路，不重复展开。
+    _worst = max(liquids, key=lambda m: max(abs(float(m['rel_dh_p'])),
+                                            abs(float(m['rel_tb_p']))))
+    _w = max(abs(float(_worst['rel_dh_p'])), abs(float(_worst['rel_tb_p'])))
+    if _w <= 0.5:
+        rb.para('两种液体与文献值的偏差均在 %s%% 以内，属于该方法的正常精度。'
+                % pct(_w))
+    else:
+        rb.para('偏差以%s最大（蒸发焓 %s），来源见 4.%d。'
+                % (_worst['name'], signed_pct(_worst['rel_dh_p']),
+                   liquids.index(_worst) + 1))
 
-    # 楚顿规则：|ΔvapSm − 88| / 88 的偏差分档
-    _ent = []
-    for m in liquids:
-        _ds = float(m['fit']['ds'])
-        _dev = abs(_ds - 88.0) / 88.0 * 100
-        if _dev <= 5:
-            _ent.append('%s的摩尔蒸发熵与楚顿规则符合较好（偏差 %.1f%%）'
-                        % (m['name'], _dev))
-        else:
-            _ent.append('%s的摩尔蒸发熵偏离楚顿规则 %.0f%%'
-                        % (m['name'], _dev))
-    rb.para('；'.join(_verdicts) + '。' + '；'.join(_ent) + '。')
-
-    # 偏差来源只在确实存在较大偏差时才写，且按实际方向说。
-    #
-    # ⚠ 方向要按**蒸发焓**判，不能用沸点的方向：两者可以不同向。
-    # 实测环己烷沸点 −0.21%（负）、蒸发焓 +1.1%（正），
-    # 若按沸点方向写就会得到「蒸发焓负偏差」的自相矛盾（踩过一次）。
-    _bad = [m for m in liquids
-            if abs(float(m['rel_dh_p'])) > 1.0 or abs(float(m['rel_tb_p'])) > 1.0]
-    if _bad:
-        _dh_dirs = set('正' if float(m['rel_dh_p']) > 0 else '负' for m in _bad)
-        _dh_txt = _dh_dirs.pop() if len(_dh_dirs) == 1 else '正负不定'
-        rb.para('上述偏差（%s）主要来自温度测量系统的固有偏差'
-                '（蒸发焓呈%s偏差），属于本实验的系统误差。'
-                % ('、'.join(m['name'] for m in _bad), _dh_txt))
-    if any(m['key'] == 'water' for m in liquids):
-        rb.para('水的摩尔蒸发熵相对其他液体更偏离楚顿规则，原因是水分子之间存在'
-                '强烈氢键，氢键网络形成高度有序的三维结构，蒸发时除体积膨胀外'
-                '还要破坏这部分有序结构，额外的熵增使水的蒸发熵明显增大。')
