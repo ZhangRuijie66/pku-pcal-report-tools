@@ -206,23 +206,38 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     # ⚠ 「摘要」是**正文段落的加粗标签**，不是标题：早先写成 rb.heading('摘要', 1)
     # 会让 PDF 书签首项变成「摘要」、与「1 引言」同级（审计 B P1-5）。
     # 其余 10 个模块都是 {'text': '摘要 ', 'bold': True, 'cjk': '黑体'} 这种写法。
-    # 摘要内容（绪论课第 30 页 ≤100 字）：方法一句 + 主要结果 + 一句结论。
-    # 结果只报未知样——莫尔盐是标定用的已知标样、不是测量结果，其余已知
-    # 样品正文表 3 已有，摘要不再逐个罗列，也不写「验证了方法的可靠性」
-    # 这类绝对化结论。
+    # 摘要：用户要求详细版（同旧版结构），给出方法、各已知样 χ_m/μ/n
+    # 与未知样合并 χ（含 RSD）；与偶极矩一致不按 100 字硬拦。
     samples = analysis['samples']
     abs_segs = [
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验用古埃磁天平法，以莫尔盐为标准样品测定各样品的'
-        '比磁化率与摩尔磁化率。',
+        '本实验采用古埃磁天平法，以莫尔盐为标准样品标定仪器常数，测定了'
+        '硫酸铜、亚铁氰化钾及未知样等样品的磁化率。计算中取 5、6 cm 装样高度'
+        '与 3.00、4.00 A 上行电流下全部数据的合并平均。'
     ]
+    for name in ('硫酸铜', '亚铁氰化钾'):
+        s = samples.get(name)
+        if not s or s['chi_m'] is None:
+            continue
+        abs_segs += [
+            '实验测得%s的摩尔磁化率为 ' % name,
+            ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m']), ' m^{3}·mol^{-1}',
+        ]
+        if s['mu'] is None:
+            abs_segs.append('，为反磁性物质，无永久磁矩、未成对电子数为 0。')
+        else:
+            abs_segs += ['，分子磁矩为 ', '%.3f' % s['mu'], *MU_B_SEGS,
+                         '，未成对电子数约为 %.1f。' % s['n']]
     _u = samples.get('未知样') or {}
     chi_u = _u.get('chi_mass')
     if chi_u is not None:
-        abs_segs += ['未知样合并平均比磁化率为 ', sci(chi_u), ' m^{3}·kg^{-1}']
+        abs_segs += ['未知样的比磁化率为 ', sci(chi_u), ' m^{3}·kg^{-1}']
         rsd = _u.get('rsd')
         if rsd is not None:
-            abs_segs.append('（RSD %.2f%%）' % (rsd * 100))
+            abs_segs.append('（全部 %d 个数据合并平均，RSD %.2f%%）'
+                            % (_u['count'], rsd * 100))
+        else:
+            abs_segs.append('（合并平均）')
         abs_segs.append('，其值为正，属顺磁性物质。' if chi_u > 0
                         else '，其值为负，属反磁性物质。')
     rb.para(abs_segs)
@@ -492,20 +507,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     # ---- 保存
     rb.save(out_path)
-    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
-    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    # 摘要沿用用户要求的详细版，不按 100 字硬拦，也不在导出日志报摘要精简提示；
+    # 讨论超限等其余告警照旧输出。
     for _w in report_check.audit_docx(out_path):
-        log(_w)
-    _n_abs = report_check.abstract_chars(out_path)
-    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
-        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
-        # 这次的 docx，避免超限稿被顺手拿去提交。
-        try:
-            os.remove(out_path)
-        except OSError:
-            pass
-        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
-                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+        if not _w.startswith('摘要 '):
+            log(_w)
 
     log('报告已保存：%s' % out_path)
     return out_path
