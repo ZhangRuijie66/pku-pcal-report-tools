@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "files": {
-    "version.py": "e68ae8af2dcf58a6dbd9827b7325dad775eb31db922e7d541059d3be9a8964dc",
+    "version.py": "30a201c4c5316d367a392cfd580d2c96fd4ea043e8fa0e692c197c964fee24c8",
     "omml.py": "ef4df51e8e34561959a410fae33e2b30a36eecd0236dde5e461b1080e2bee461",
     "docxkit.py": "a1fcfc3bbc176591e0fb69ab1bcbe185f6ca4bfd9c53aa3952d3d99e9a3faab9",
     "sigfig.py": "90582e2858ff7066bf92bd6d211f7a91673baf86e05b8a1619a29f62401a9bc8",
