@@ -3,8 +3,8 @@
 
 将计算内核的结果组织成报告与界面所需的结构：
 · ``rows``      讲义表 1 的 11 组逐行结果（含 3 A / 4 A 的 Δm 与 χ）；
-· ``by_sample`` 同一 (样品, 高度) 的平行平均（未知样的两次在这里合并）；
-· ``samples``   兼容旧接口的代表值（5 cm、3.00 A 上行、平行平均）。
+· ``by_sample`` 同一 (样品, 高度) 的平行平均（保留分高度/分电流明细）；
+· ``merged`` / ``samples`` 合并平均代表值（全部装样高度、3.00/4.00 A 上行及所有平行合并取平均）。
 """
 from . import magnetic
 
@@ -22,7 +22,7 @@ def run_analysis(data_dict, cfg=None):
     # ---- 逐行（讲义表 1）
     rows = results['rows']
 
-    # ---- 兼容旧接口的代表值表（导出/旧报告用；5 cm、3 A、平均）
+    # ---- 兼容旧接口的代表值表（导出/旧报告用；磁化率取全部条件合并平均）
     table_data = []
     tube = results['tube']
     table_data.append({
@@ -44,45 +44,35 @@ def run_analysis(data_dict, cfg=None):
         'delta_m_corrected': None,
         'm_net': std.get('m_net'),
     })
-    # 代表行：5 cm 第 1 次（未知样取平行平均）
-    for name, hs in results['by_sample'].items():
-        h = 5.0 if 5.0 in hs else (6.0 if 6.0 in hs else None)
-        if h is None:
-            continue
-        a = hs[h]
-        row0 = next((r for r in rows
-                     if r['name'] == name and r['height_cm'] == h
-                     and r['run'] == 1), None)
+    # 代表行：m 原始量取首个高度第 1 行作参考，χ/χ_m/μ/n 取全部条件合并平均
+    for name, s in results['samples'].items():
+        group = [r for r in rows if r['name'] == name]
+        row0 = next((r for r in group if r['run'] == 1), group[0] if group else None)
         table_data.append({
             'name': name,
             'm_zero': row0['m'][0] if row0 else None,
             'm_field': row0['m'][1] if row0 else None,
             'delta_m_gross': (row0['delta'].get(3.0) if row0 else None),
-            'delta_m': a['chi_mass'].get(3.0),
+            'delta_m': s['chi_mass'],
             'm_sample': row0['m_net'] if row0 else None,
-            'chi_mass': a['chi_mass'].get(3.0),
-            'chi_m': a['chi_m'].get(3.0),
-            'mu': a['mu'].get(3.0),
-            'n': a['n'].get(3.0),
+            'chi_mass': s['chi_mass'],
+            'chi_m': s['chi_m'],
+            'mu': s['mu'],
+            'n': s['n'],
         })
 
-    # ---- 图表：各样品的代表值（5 cm、3 A）
+    # ---- 图表：各样品的合并平均代表值
     chart_data = []
     for name in magnetic.SAMPLE_ORDER:
-        hs = results['by_sample'].get(name) or {}
-        h = 5.0 if 5.0 in hs else (6.0 if 6.0 in hs else None)
-        if h is None:
-            continue
-        a = hs[h]
-        chi_m = a['chi_m'].get(3.0)
-        if chi_m is None:
+        s = results['samples'].get(name)
+        if not s or s['chi_m'] is None:
             # 未知样没有摩尔质量：图里用比磁化率占位时不能混量纲，跳过
             continue
         chart_data.append({
             'name': name,
-            'chi_m': chi_m,
-            'mu': a['mu'].get(3.0),
-            'n': a['n'].get(3.0),
+            'chi_m': s['chi_m'],
+            'mu': s['mu'],
+            'n': s['n'],
         })
 
     return {
@@ -93,6 +83,7 @@ def run_analysis(data_dict, cfg=None):
         'raw': norm,
         'rows': rows,
         'by_sample': results['by_sample'],
+        'merged': results['merged'],
         'standards': results['standards'],
         'table': table_data,
         'chart': chart_data,
@@ -124,6 +115,14 @@ def format_results(results):
 
     for name, hs in results.get('by_sample', {}).items():
         lines.append(f"{name}:")
+        m = (results.get('merged') or {}).get(name)
+        if m and m['chi_mass'] is not None:
+            line = f"  合并平均（{m['count']} 个）：χ = {m['chi_mass']:.3e} m³·kg⁻¹"
+            if m['chi_m'] is not None:
+                line += f"；χ_m = {m['chi_m']:.3e} m³·mol⁻¹"
+            if m['mu'] is not None:
+                line += f"；μ = {m['mu']:.3f} μ_B；n = {m['n']:.2f}"
+            lines.append(line)
         for h in magnetic.HEIGHTS:
             a = hs.get(h)
             if not a:

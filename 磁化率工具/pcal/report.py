@@ -216,15 +216,13 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         '本实验用古埃磁天平法，以莫尔盐为标准样品测定各样品的'
         '比磁化率与摩尔磁化率。',
     ]
-    u5 = (analysis['by_sample'].get('未知样') or {}).get(5.0)
-    u6 = (analysis['by_sample'].get('未知样') or {}).get(6.0)
-    _u = u5 if (u5 and u5['chi_mass'].get(3.0) is not None) else u6
-    chi_u = _u['chi_mass'].get(3.0) if _u else None
+    _u = samples.get('未知样') or {}
+    chi_u = _u.get('chi_mass')
     if chi_u is not None:
-        abs_segs += ['未知样的比磁化率为 ', sci(chi_u), ' m^{3}·kg^{-1}']
-        rsd = _u['rsd'].get(3.0)
+        abs_segs += ['未知样合并平均比磁化率为 ', sci(chi_u), ' m^{3}·kg^{-1}']
+        rsd = _u.get('rsd')
         if rsd is not None:
-            abs_segs.append('（两次平行 RSD %.2f%%）' % (rsd * 100))
+            abs_segs.append('（RSD %.2f%%）' % (rsd * 100))
         abs_segs.append('，其值为正，属顺磁性物质。' if chi_u > 0
                         else '，其值为负，属反磁性物质。')
     rb.para(abs_segs)
@@ -342,43 +340,35 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
                         r'\cdot\frac{\Delta m_{\text{样}}-\Delta m_{\text{空}}}'
                         r'{\Delta m_{\text{标}}-\Delta m_{\text{空}}}'),
              ' 计算比磁化率，再由 ', ('m', r'\chi_{m} = \chi \cdot M'),
-             ' 得摩尔磁化率。3.00 A 与 4.00 A 分别计算；未知样每个高度两次'
-             '平行，取平均。'])
+             ' 得摩尔磁化率。每个样品先逐行算出 5、6 cm 与 3.00、4.00 A 上行'
+             '支各组（含平行测量）的比磁化率，再把全部结果合并取算术平均；'
+             '分子磁矩与未成对电子数由合并平均后的摩尔磁化率算出。'])
 
-    headers3 = ['样品', '高度', 'χ_{m}(3.00 A)', 'χ_{m}(4.00 A)',
-                'μ(3.00 A)', 'n(3.00 A)']
+    headers3 = ['样品', 'χ_{m}', 'μ', 'n']
     rows3 = []
     for name in ('硫酸铜', '亚铁氰化钾'):
-        hs = analysis['by_sample'].get(name) or {}
-        for h in (5.0, 6.0):
-            a = hs.get(h)
-            if not a:
-                continue
-            rows3.append([
-                name, '%g cm' % h,
-                _scaled((a['chi_m'] or {}).get(3.0), 1e8),
-                _scaled((a['chi_m'] or {}).get(4.0), 1e8),
-                _num((a['mu'] or {}).get(3.0), 2),
-                _num((a['n'] or {}).get(3.0), 1),
-            ])
-    rb.caption('表3  已知样品的摩尔磁化率（单位 10^{−8} m^{3}·mol^{−1}）')
-    rb.table(headers3, rows3, widths_cm=[3.2, 1.8, 3.2, 3.2, 2.3, 2.3])
-
-    headers4 = ['高度', 'χ(3.00 A)', '相对标准偏差', 'χ(4.00 A)', '相对标准偏差']
-    rows4 = []
-    for h in (5.0, 6.0):
-        a = (analysis['by_sample'].get('未知样') or {}).get(h)
-        if not a:
-            continue
-        rows4.append([
-            '%g cm' % h,
-            _scaled((a['chi_mass'] or {}).get(3.0), 1e7),
-            ('%.2f%%' % (a['rsd'][3.0] * 100)) if a['rsd'][3.0] is not None else '—',
-            _scaled((a['chi_mass'] or {}).get(4.0), 1e7),
-            ('%.2f%%' % (a['rsd'][4.0] * 100)) if a['rsd'][4.0] is not None else '—',
+        s = samples.get(name) or {}
+        rows3.append([
+            name,
+            _scaled(s.get('chi_m'), 1e8),
+            _num(s.get('mu'), 2),
+            _num(s.get('n'), 1),
         ])
-    rb.caption('表4  未知样的比磁化率（两次平行平均；单位 10^{−7} m^{3}·kg^{−1}）')
-    rb.table(headers4, rows4, widths_cm=[2.4, 3.4, 2.6, 3.4, 2.6])
+    rb.caption('表3  已知样品的合并平均结果（χ_{m} 单位 10^{−8} m^{3}·mol^{−1}，μ 单位 μ_{B}）')
+    rb.table(headers3, rows3, widths_cm=[4.0, 4.5, 3.8, 3.5])
+
+    headers4 = ['样品', 'χ（合并平均）', '相对标准偏差', '数据个数']
+    rows4 = []
+    su4 = samples.get('未知样') or {}
+    if su4:
+        rows4.append([
+            '未知样',
+            _scaled(su4.get('chi_mass'), 1e7),
+            ('%.2f%%' % (su4['rsd'] * 100)) if su4.get('rsd') is not None else '—',
+            str(su4.get('count') or 0),
+        ])
+    rb.caption('表4  未知样的合并平均比磁化率（单位 10^{−7} m^{3}·kg^{−1}）')
+    rb.table(headers4, rows4, widths_cm=[3.2, 4.6, 4.4, 3.6])
     log('表3/表4 已生成')
 
     # 生成图表
@@ -423,20 +413,18 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             '。'
         ])
 
-    # 未知样没有摩尔质量，只能报比磁化率
-    u5 = (analysis['by_sample'].get('未知样') or {}).get(5.0)
-    u6 = (analysis['by_sample'].get('未知样') or {}).get(6.0)
-    if u5 and u5['chi_mass'].get(3.0) is not None:
-        seg = ['未知样的比磁化率（5 cm、3.00 A 两次平均）为 ',
-               sci(u5['chi_mass'][3.0]), ' m^{3}·kg^{-1}']
-        if u5['rsd'][3.0] is not None:
-            seg += ['，两次平行的相对标准偏差为 %.2f%%'
-                    % (u5['rsd'][3.0] * 100)]
-        if u6 and u6['chi_mass'].get(3.0) is not None:
-            seg += ['；6 cm 为 ', sci(u6['chi_mass'][3.0]), ' m^{3}·kg^{-1}']
-            if u6['rsd'][3.0] is not None:
-                seg += ['（RSD %.2f%%）' % (u6['rsd'][3.0] * 100)]
-        seg.append('。两者均为正值，说明未知样是顺磁性物质。')
+    # 未知样没有摩尔质量，只能报比磁化率（全部条件合并平均）
+    su = samples.get('未知样') or {}
+    if su.get('chi_mass') is not None:
+        seg = ['未知样的比磁化率（5、6 cm 与 3.00、4.00 A 上行全部数据合并平均）为 ',
+               sci(su['chi_mass']), ' m^{3}·kg^{-1}']
+        if su.get('rsd') is not None:
+            seg += ['，全部 %d 个数据的相对标准偏差为 %.2f%%'
+                    % (su['count'], su['rsd'] * 100)]
+        if su['chi_mass'] > 0:
+            seg.append('。其值为正，说明未知样是顺磁性物质。')
+        else:
+            seg.append('。其值为负，说明未知样是反磁性物质。')
         rb.para(seg)
 
     if lite:
@@ -449,8 +437,9 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             ('t', 'χ_{m}', ITALIC),
             ' 为负，说明反磁贡献占主导，与其 [Fe(CN)₆]⁴⁻ 低自旋 ',
             ('t', 'd^{6}', ITALIC),
-            ' 组态（无未成对电子）一致^{[2]}。同一物质 5 cm 与 6 cm 装样结果的差异、'
-            '以及未知样两次平行的离散，主要来自粉末粗细与密实度重复性的不同。'
+            ' 组态（无未成对电子）一致^{[2]}。同一物质在不同装样高度、电流及'
+            '平行测量间的差异主要来自粉末粗细与密实度重复性的不同，合并平均可'
+            '减小单次测量的偶然偏差。'
             '本报告按简写版要求从简，未逐项展开误差分析。'
         ])
         rb.heading('4.2 实验结论', 2)
@@ -481,10 +470,11 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             '本文只用上行支计算。'
         ])
         rb.para([
-            '（6）同一物质在 5 cm 与 6 cm 下的摩尔磁化率应当一致。本实验中'
-            '3.00 A 与 4.00 A 给出的 ', ('t', 'χ_{m}', ITALIC), ' 差异在 1% 量级；'
-            '未知样 5 cm 的两次平行 RSD 明显小于 6 cm，提示装样量增大后'
-            '密实度较难重复，这与手工装填的重复性有关。'
+            '（6）同一物质在不同装样高度（5、6 cm）、励磁电流（3.00、4.00 A）'
+            '及平行测量下给出的 ', ('t', 'χ_{m}', ITALIC), ' 理论上应当一致；'
+            '实测值之间的分散主要来自手工装填密实度与样品位置的重复性。将上述'
+            '上行支全部数据合并取平均可减小偶然偏差，其相对标准偏差反映了各次'
+            '测量间的离散程度。'
         ])
         rb.heading('4.3 实验结论', 2)
 

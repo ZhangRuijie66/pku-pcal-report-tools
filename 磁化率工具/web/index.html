@@ -189,7 +189,7 @@ th{background:#f7f8fa;color:var(--sub);font-weight:600}
         <input type="number" step="0.1" id="dataTemp" class="mini-input">
         <button class="btn" id="btnAddRow">+ 添加一行</button>
         <span class="hint">按讲义在 0/3/4 A 上行与 4/3/0 A 下行记录；
-          计算只用上行支 3.00 A 与 4.00 A，B₀ 可留空。
+          计算只用上行支 3.00 A 与 4.00 A，B₀ 可留空；各高度、电流与平行数据合并平均。
           「+ 添加一行」用于自定义样品或追加平行：新行的组别/高度/平行可直接编辑，
           空行不会被吞、可连续添加。</span>
       </div>
@@ -202,7 +202,7 @@ th{background:#f7f8fa;color:var(--sub);font-weight:600}
     </section>
 
     <section class="card">
-      <h2>各样品磁化率与磁矩</h2>
+      <h2>各样品磁化率与磁矩（全部条件合并平均）</h2>
       <div class="scroll"><table id="dataTable"></table></div>
     </section>
 

@@ -103,25 +103,24 @@ function renderTable(s) {
     return;
   }
   const head = `<thead><tr>
-    <th>样品</th><th>m<sub>0</sub> / g</th><th>m<sub>H</sub> / g</th><th>Δm / g</th>
+    <th>样品</th>
     <th>χ /(m³·kg⁻¹)</th><th>χ<sub>m</sub> /(m³·mol⁻¹)</th>
-    <th>μ / μ<sub>B</sub></th><th>n</th></tr></thead>`;
+    <th>μ / μ<sub>B</sub></th><th>n</th><th>RSD</th><th>数据个数</th></tr></thead>`;
   const body = rows.map(([name, v]) => {
-    const m0 = v.m_zero === undefined ? v.m_sample : v.m_zero;
     const mu = v.mu === null || v.mu === undefined ? '—' : fmt(v.mu, 3);
     let n = v.n === null || v.n === undefined ? '—' : fmt(v.n, 2);
     if ((v.n === null || v.n === undefined) && v.chi_m !== null && v.chi_m < 0) {
       n = '0（反磁性）';
     }
+    const rsd = v.rsd === null || v.rsd === undefined ? '—' : (v.rsd * 100).toFixed(2) + '%';
     return `<tr>
       <td>${esc(name)}</td>
-      <td>${fmt(m0, 4)}</td>
-      <td>${fmt(v.m_field, 4)}</td>
-      <td>${fmt(v.delta_m, 4)}</td>
       <td>${sci(v.chi_mass, 3)}</td>
       <td>${sci(v.chi_m, 3)}</td>
       <td>${mu}</td>
       <td>${n}</td>
+      <td>${rsd}</td>
+      <td>${v.count || 0}</td>
     </tr>`;
   }).join('');
   $('dataTable').innerHTML = head + '<tbody>' + body + '</tbody>';

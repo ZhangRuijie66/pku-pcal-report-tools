@@ -491,22 +491,44 @@ def process_all(data_dict, temp_C=None):
         if heights:
             by_sample[name] = heights
 
-    # 兼容旧报告/旧接口的代表值：5 cm（缺则 6 cm）、3.00 A 上行、平行平均
+    # 代表值（samples）与合并结果（merged）：把该样品在全部装样高度、
+    # 3.00/4.00 A 两个上行电流及所有平行测量下的 χ 值合并取算术平均；
+    # χ_m 由平均 χ 乘 M 得到，μ、n 再由平均 χ_m 算出（χ_m<0 时为 None）。
     samples = {}
+    merged = {}
     for name in SAMPLE_ORDER:
-        hs = by_sample.get(name) or {}
-        h = 5.0 if 5.0 in hs else (6.0 if 6.0 in hs else None)
-        if h is None:
+        group = [r for r in out_rows if r['name'] == name]
+        if not group or not any(v is not None for r in group for v in r['m']):
             continue
-        a = hs[h]
+        vals = [r['chi_mass'][I] for r in group for I in UP_IDX
+                if r['chi_mass'][I] is not None]
+        chi = sum(vals) / len(vals) if vals else None
+        rsd = None
+        if chi is not None and len(vals) > 1 and chi != 0:
+            sd = math.sqrt(sum((v - chi) ** 2 for v in vals) / (len(vals) - 1))
+            rsd = sd / abs(chi)
+        M = MOLAR_MASS.get(name, 0)
+        if chi is not None and M > 0:
+            chi_m = molar_magnetic_susceptibility(chi, M)
+            mu = magnetic_moment(chi_m, T_K)
+            n = unpaired_electrons(chi_m, T_K)
+        else:
+            chi_m = mu = n = None
+        m = {
+            'name': name, 'count': len(vals), 'chi_mass': chi,
+            'chi_m': chi_m, 'mu': mu, 'n': n, 'rsd': rsd,
+        }
+        merged[name] = m
         samples[name] = {
             'name': name,
             'm_sample': None,
             'delta_m': None,
-            'chi_mass': a['chi_mass'].get(3.0),
-            'chi_m': a['chi_m'].get(3.0),
-            'mu': a['mu'].get(3.0),
-            'n': a['n'].get(3.0),
+            'chi_mass': chi,
+            'chi_m': chi_m,
+            'mu': mu,
+            'n': n,
+            'rsd': rsd,
+            'count': len(vals),
         }
 
     return {
@@ -530,6 +552,7 @@ def process_all(data_dict, temp_C=None):
         },
         'standards': standards,
         'by_sample': by_sample,
+        'merged': merged,
         'samples': samples,
     }
 
@@ -651,4 +674,11 @@ if __name__ == '__main__':
                 if a['chi_m'].get(I) is not None:
                     line += f"；χ_m = {a['chi_m'][I]:.3e} m³·mol⁻¹"
                 print(line)
+        m = results['merged'][name]
+        line = f"  合并平均（{m['count']} 个）：χ = {m['chi_mass']:.3e} m³·kg⁻¹"
+        if m['chi_m'] is not None:
+            line += f"；χ_m = {m['chi_m']:.3e} m³·mol⁻¹"
+        if m['mu'] is not None:
+            line += f"；μ = {m['mu']:.3f} μ_B；n = {m['n']:.2f}"
+        print(line)
         print()

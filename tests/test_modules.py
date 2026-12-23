@@ -201,15 +201,15 @@ class ModuleRegressionTests(unittest.TestCase):
         self.assertEqual(gw(120.0), 58.91)                   # 高于上限取端点
 
     def test_magnetic_susceptibility(self):
-        # 基准取自参照报告（李晨曦 2025）表 3：CuSO4·5H2O 在 3.00 A 下
-        # χm = (1.80 ± 0.14)e-8 m3/mol、μ = (1.84 ± 0.07) μB、n = 1。
-        # 用参照报告表1 的原始称量（magnetic.sample_data）复算应逐位吻合。
+        # 代表值口径：同一样品全部装样高度（5、6 cm）、3.00/4.00 A 上行与
+        # 所有平行测量的 χ 合并取算术平均，再由平均 χ 算 χ_m、μ、n。
+        # 下值由 sample_data() 原始称量按讲义公式逐点手算再平均得到。
         an = self.case('磁化率').an
         self.close(an['chi_std'], 4.0351713e-07, label='chi_std')
         cuso4 = an['samples']['硫酸铜']
-        self.close(cuso4['chi_m'], 1.7977027e-08, label='CuSO4 χm')
-        self.close(cuso4['mu'], 1.8365345, label='CuSO4 μ')
-        self.close(cuso4['n'], 1.0911382, label='CuSO4 n')
+        self.close(cuso4['chi_m'], 1.7654771e-08, label='CuSO4 χm')
+        self.close(cuso4['mu'], 1.8199992, label='CuSO4 μ')
+        self.close(cuso4['n'], 1.0766312, label='CuSO4 n')
 
         # 物理判据：Cu2+ 是 d9，必须有 1 个未成对电子（μ ≈ √3 = 1.73 μ_B）。
         # 这条能挡住「毛重/净重口径不一致」那类错误——那时候 μ 只有 1.03、
@@ -222,6 +222,20 @@ class ModuleRegressionTests(unittest.TestCase):
         # 亚铁氰化钾 [Fe(CN)6]4- 是低自旋 d6，反磁性；未知样没有分子量。
         self.assertIsNone(an['samples']['亚铁氰化钾']['mu'])
         self.assertIsNone(an['samples']['未知样']['chi_m'])
+
+    def test_magnetic_samples_merge_all_conditions(self):
+        an = self.case('磁化率').an
+        rows = [r for r in an['rows'] if r['name'] == '硫酸铜']
+        all_vals = [r['chi_mass'][I] for r in rows for I in (3.0, 4.0)]
+        self.assertEqual(len(all_vals), 4)
+        s = an['samples']['硫酸铜']
+        self.assertEqual(s['count'], 4)
+        self.assertAlmostEqual(s['chi_mass'], sum(all_vals) / len(all_vals),
+                               places=25)
+        # 不只是某一高度或某一电流的平均
+        self.assertNotAlmostEqual(s['chi_mass'],
+                                  an['by_sample']['硫酸铜'][5.0]['chi_mass'][3.0],
+                                  places=12)
 
     def test_conductivity(self):
         an = self.case('电导率').an
