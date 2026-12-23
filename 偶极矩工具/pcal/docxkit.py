@@ -446,7 +446,9 @@ def _sub_chunks(body):
         s = m.group(0)
         # 重复索引 i/j（h_{ii}、ε_{ij}）是变量本身，保持斜体（与 omml 一致）
         if s.isalpha() and (len(s) == 1 or all(c in 'ij' for c in s)):
-            up = False
+            # 单个汉字下标（C'_{空}、C'_{样}、ε_{环}、C_{分}）是说明性标记，
+            # 不是变量；Python 里汉字 .isalpha() 也是 True，不能按单字母变量处理
+            up = any('\u3400' <= c <= '\u9fff' for c in s)
         else:
             up = (not s.isalpha()) or len(s) > 1
         out.append((s, up))
@@ -1027,15 +1029,20 @@ class ReportBuilder:
         """三线表（课程模板口径）：顶/底线 1.5 pt（sz=12）、表头下线 0.75 pt
         （sz=6），无竖线、无其余横线。线宽反解自旧报告数据表的
         tblBorders / tcBorders；直接格式化六条边全写，不依赖表格样式。
+
+        ⚠ 无竖线必须写 w:val="nil"，不能写 "none"：Word 打开后再保存（例如
+        手动贴预习报告照片）会把与默认等同的 "none" 边删掉，只剩 top/bottom；
+        WPS / 微信预览等渲染器对缺省的 left / insideV 会补出竖线（用户看到的
+        「表格左侧小竖线」）。"nil" 会被 Word 保留，任何渲染器都按无边框处理。
         """
         _tblpr_insert(table._tbl.tblPr, parse_xml(
             '<w:tblBorders %s>'
             '<w:top w:val="single" w:sz="12" w:space="0" w:color="auto"/>'
-            '<w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '<w:left w:val="nil"/>'
             '<w:bottom w:val="single" w:sz="12" w:space="0" w:color="auto"/>'
-            '<w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
-            '<w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
-            '<w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '<w:right w:val="nil"/>'
+            '<w:insideH w:val="nil"/>'
+            '<w:insideV w:val="nil"/>'
             '</w:tblBorders>' % W_NS))
         for cell in table.rows[0].cells:
             tcpr = cell._tc.get_or_add_tcPr()

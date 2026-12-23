@@ -112,18 +112,23 @@ def sample_data():
     """示例数据：与 数据处理2.xlsx（参考报告同批）逐位一致。"""
     return {
         'T': 20.7,
-        'c_empty': [4.05, 4.05],
-        'cyclo': {'c_sample': [6.51, 6.51], 'rho': [0.77845]},
+        'cyclo': {'c_empty': [4.05, 4.05], 'c_sample': [6.51, 6.51],
+                  'rho': [0.77845]},
         'solutions': [
-            {'m_butanol': 0.496, 'm_solvent': 11.488, 'c_sample': [6.70, 6.70],
+            {'m_butanol': 0.496, 'm_solvent': 11.488,
+             'c_empty': [4.05, 4.05], 'c_sample': [6.70, 6.70],
              'rho': [0.77875]},
-            {'m_butanol': 0.804, 'm_solvent': 11.501, 'c_sample': [6.87, 6.87],
+            {'m_butanol': 0.804, 'm_solvent': 11.501,
+             'c_empty': [4.05, 4.05], 'c_sample': [6.87, 6.87],
              'rho': [0.77920]},
-            {'m_butanol': 1.018, 'm_solvent': 11.508, 'c_sample': [7.00, 7.00],
+            {'m_butanol': 1.018, 'm_solvent': 11.508,
+             'c_empty': [4.05, 4.05], 'c_sample': [7.00, 7.00],
              'rho': [0.77953]},
-            {'m_butanol': 1.225, 'm_solvent': 11.507, 'c_sample': [7.14, 7.14],
+            {'m_butanol': 1.225, 'm_solvent': 11.507,
+             'c_empty': [4.05, 4.05], 'c_sample': [7.14, 7.14],
              'rho': [0.77987]},
-            {'m_butanol': 1.534, 'm_solvent': 11.526, 'c_sample': [7.36, 7.36],
+            {'m_butanol': 1.534, 'm_solvent': 11.526,
+             'c_empty': [4.05, 4.05], 'c_sample': [7.36, 7.36],
              'rho': [0.78042]},
         ],
         'butanol': {'rho_de45': [0.80955], 'n': 1.3988},
@@ -238,12 +243,13 @@ def empty_data():
     data['cyclo']['rho'] = _pad_to(data['cyclo']['rho'], REP_CELLS['rho'])
     data['butanol']['rho_de45'] = _pad_to(data['butanol']['rho_de45'],
                                           REP_CELLS['rho'])
-    for key in ('c_empty',):
-        data[key] = _pad_to(data[key], REP_CELLS[key])
+    data['cyclo']['c_empty'] = _pad_to(data['cyclo']['c_empty'],
+                                       REP_CELLS['c_empty'])
     data['cyclo']['c_sample'] = _pad_to(data['cyclo']['c_sample'],
                                         REP_CELLS['c_sample'])
     data['pycno']['mw'] = _pad_to(data['pycno']['mw'], REP_CELLS['mw'])
     for row in data['solutions']:
+        row['c_empty'] = _pad_to(row['c_empty'], REP_CELLS['c_empty'])
         row['c_sample'] = _pad_to(row['c_sample'], REP_CELLS['c_sample'])
     return data
 
@@ -260,7 +266,8 @@ def _row_has_reading(row):
         return True
     if _any_num(row.get('rho')):      # ρ 现在是平行读数数组
         return True
-    return any(_num(v) is not None for v in (row.get('c_sample') or []))
+    return any(_num(v) is not None for v in
+               (row.get('c_sample') or []) + (row.get('c_empty') or []))
 
 
 def is_empty_data(data):
@@ -278,10 +285,13 @@ def is_empty_data(data):
     def any_num(vals):
         return any(_num(v) is not None for v in (vals or []))
 
-    if _num(data.get('T')) is not None or any_num(data.get('c_empty')):
+    if _num(data.get('T')) is not None:
+        return False
+    if any_num(data.get('c_empty')):            # 旧版全局 C′空
         return False
     cyc = data.get('cyclo') or {}
-    if _any_num(cyc.get('c_sample')) or _any_num(cyc.get('rho')):
+    if (any_num(cyc.get('c_empty')) or any_num(cyc.get('c_sample'))
+            or _any_num(cyc.get('rho'))):
         return False
     for s in (data.get('solutions') or []):
         s = s or {}
@@ -289,7 +299,7 @@ def is_empty_data(data):
                 for k in ('m_butanol', 'm_solvent', 'm1', 'm2'))
                 or _any_num(s.get('rho'))):
             return False
-        if any_num(s.get('c_sample')):
+        if any_num(s.get('c_sample')) or any_num(s.get('c_empty')):
             return False
     but = data.get('butanol') or {}
     if (_any_num(but.get('rho_de45'))
@@ -344,9 +354,21 @@ def normalize_data(data):
         return base
 
     out['T'] = _num(data.get('T'))
-    out['c_empty'] = arr(data.get('c_empty'), shell['c_empty'])
+    # C′空 自 2026-12-15 起按测量行分别记（环己烷一组、每组溶液各一组——
+    # 每次测完 C′样 吹干电容池后都要测 C′空）。旧数据/旧导出表把 C′空 存在
+    # 顶层 c_empty：行里没有 c_empty 时按旧全局值补进每一行（只兼容读取，
+    # 新结构不再写顶层 c_empty）。
+    legacy_ce = data.get('c_empty')
+
+    def ce_of(blk, default):
+        raw = blk.get('c_empty')
+        if raw is None and legacy_ce is not None:
+            raw = legacy_ce
+        return arr(raw, default, REP_CELLS['c_empty'])
+
     cyc = data.get('cyclo') or {}
-    out['cyclo'] = {'c_sample': arr(cyc.get('c_sample'),
+    out['cyclo'] = {'c_empty': ce_of(cyc, shell['cyclo']['c_empty']),
+                    'c_sample': arr(cyc.get('c_sample'),
                                     shell['cyclo']['c_sample']),
                     'rho': arr(cyc.get('rho'), shell['cyclo']['rho'],
                                REP_CELLS['rho'])}
@@ -357,6 +379,7 @@ def normalize_data(data):
         s = s or {}
         sols.append({'m_butanol': _num(_pick(s, 'm_butanol', 'm1')),
                      'm_solvent': _num(_pick(s, 'm_solvent', 'm2')),
+                     'c_empty': ce_of(s, shell['solutions'][0]['c_empty']),
                      'c_sample': arr(s.get('c_sample'),
                                      shell['solutions'][0]['c_sample']),
                      'rho': arr(s.get('rho'),
@@ -402,24 +425,31 @@ def display_shape(data):
             return got
         return [None] * REP_CELLS[key]
 
+    legacy_ce = out.get('c_empty')
     sols = []
     for r in (out.get('solutions') or []):
         r = dict(r or {})
+        ce = r.get('c_empty')
+        if ce is None and legacy_ce is not None:
+            ce = legacy_ce
+        r['c_empty'] = pad_list(ce, 'c_empty')
         r['c_sample'] = pad_list(r.get('c_sample'), 'c_sample')
         r['rho'] = pad_list(r.get('rho'), 'rho')
         sols.append(r)
     while len(sols) < len(shell['solutions']):
         sols.append(dict(shell['solutions'][len(sols)]))
     out['solutions'] = sols
-    out['c_empty'] = pad_list(out.get('c_empty'), 'c_empty')
-    for key, subs in (('cyclo', ('c_sample', 'rho')),
+    out.pop('c_empty', None)                 # 旧版顶层 C′空 已分发到各行
+    for key, subs in (('cyclo', ('c_empty', 'c_sample', 'rho')),
                       ('butanol', ('rho_de45',)),
                       ('pycno', ('mw',))):
         blk = dict(out.get(key) or {})
         for sub in subs:
-            blk[sub] = pad_list(blk.get(sub),
-                                'rho' if sub.startswith('rho') else
-                                ('c_sample' if sub == 'c_sample' else 'mw'))
+            vals = blk.get(sub)
+            if sub == 'c_empty' and vals is None and legacy_ce is not None:
+                vals = legacy_ce
+            blk[sub] = pad_list(vals, 'rho' if sub.startswith('rho') else
+                                ('c_sample' if sub == 'c_sample' else sub))
         out[key] = blk
     return out
 
@@ -549,7 +579,9 @@ def analyze(data, cfg=None):
     T_K = T_c + 273.15
     eps_cyc = EPS_CYC_A - EPS_CYC_B * (T_K - EPS_CYC_T0)
 
-    c_empty = _f(_mean(data['c_empty']))
+    # 环己烷组自己的 C′空 用来标定 C₀ / C_分（参考报告口径）；每组溶液
+    # 测量后各测各的 C′空，该组 ε 用它自己的 C′空 修正分布电容（见循环）。
+    c_empty = _f(_mean(data['cyclo']['c_empty']))
     c_cyc = _f(_mean(data['cyclo']['c_sample']))
     C0 = _div(c_cyc - c_empty, eps_cyc - 1.0)
     C_dist = c_empty - C0
@@ -566,6 +598,7 @@ def analyze(data, cfg=None):
     c_first = None
     for i, s in enumerate(data['solutions'], 1):
         c_mean = _mean(s['c_sample'])
+        c_empty_i = _mean(s['c_empty'])
         m_butanol, m_solvent = s['m_butanol'], s['m_solvent']
         # 环己烷质量：总质量口径下相减得到，环己烷口径下就是称量值本身
         m_cyclohexane = (None if m_butanol is None or m_solvent is None
@@ -574,19 +607,24 @@ def analyze(data, cfg=None):
         rho = _mean(s['rho'])      # 密度也是平行读数，取平均后进 ρ–x 拟合
         filled = _row_has_reading(s)
         n_filled += 1 if filled else 0
-        complete = None not in (m_butanol, m_cyclohexane, rho, c_mean) and (
+        complete = None not in (m_butanol, m_cyclohexane, rho, c_mean,
+                                c_empty_i) and (
             (m_butanol / M2) + (m_cyclohexane / M1) != 0)
         if complete:
             x = _div(m_butanol / M2,
                      (m_butanol / M2) + (m_cyclohexane / M1))
-            eps = _div(c_mean - C_dist, C0)
+            # 每组自己的 C′空 修正分布电容：C_分_i = C′空_i − C₀
+            c_dist_i = c_empty_i - C0
+            eps = _div(c_mean - c_dist_i, C0)
             if c_first is None:
                 c_first = c_mean
         else:
             x = eps = float('nan')
+            c_dist_i = float('nan')
         sols.append({'no': i, 'm_butanol': m_butanol,
                      'm_solvent': m_solvent, 'm_cyclohexane': m_cyclohexane,
                      'x': x,
+                     'c_empty': _f(c_empty_i), 'c_dist': c_dist_i,
                      'c_mean': _f(c_mean), 'rho': _f(rho), 'eps': eps,
                      'filled': filled})
         if complete:
@@ -727,7 +765,7 @@ def analyze(data, cfg=None):
                             '%d 组，空白行不计），ε–x 与 ρ–x 拟合无意义'
                             % (n_fit, n_filled))
         if 0 < n_fit < n_filled:
-            warnings.append('有 %d 组溶液读数不全（m₁/m₂/ρ/C′样 必须齐全，'
+            warnings.append('有 %d 组溶液读数不全（m₁/m₂/ρ/C′空/C′样 必须齐全，'
                             '空白行不计），这些组没有参与拟合'
                             % (n_filled - n_fit))
     if n_filled:

@@ -73,7 +73,10 @@ class DataTableRoundTripTests(unittest.TestCase):
         d = copy.deepcopy(self.dipole.sample_data())
         for key, val in kw.items():
             if key == 'c_empty':
-                d['c_empty'] = list(val)
+                # 新版数据：C′空 按测量行分别记（环己烷 + 每组溶液）
+                d['cyclo']['c_empty'] = list(val)
+                for s in d['solutions']:
+                    s['c_empty'] = list(val)
             elif key == 'solutions':
                 d['solutions'] = val
             elif key == 'mw':
@@ -142,7 +145,8 @@ class DataTableRoundTripTests(unittest.TestCase):
     def _assert_inputs_identical(self, d1, d2, label=''):
         """可回读字段**逐个**比对——防「回读后沿用旧值」（静默假通过）。"""
         self.assertEqual(d1['T'], d2['T'], '%s T' % label)
-        self.assertEqual(d1['c_empty'], d2['c_empty'], '%s c_empty' % label)
+        self.assertEqual(d1['cyclo']['c_empty'], d2['cyclo']['c_empty'],
+                         '%s 环己烷 C′空' % label)
         self.assertEqual(d1['cyclo']['rho'], d2['cyclo']['rho'], '%s 环己烷ρ' % label)
         self.assertEqual(d1['cyclo']['c_sample'], d2['cyclo']['c_sample'],
                          '%s 环己烷C′' % label)
@@ -159,6 +163,7 @@ class DataTableRoundTripTests(unittest.TestCase):
             self.assertEqual(a['m_butanol'], b['m_butanol'], '%s 正丁醇质量' % label)
             self.assertEqual(a['m_solvent'], b['m_solvent'], '%s 第二项称量' % label)
             self.assertEqual(a['rho'], b['rho'], '%s ρ' % label)
+            self.assertEqual(a['c_empty'], b['c_empty'], '%s C′空' % label)
             self.assertEqual(a['c_sample'], b['c_sample'], '%s C′样' % label)
 
     def _assert_cfg_identical(self, cfg, res, label=''):
@@ -212,15 +217,44 @@ class DataTableRoundTripTests(unittest.TestCase):
         self._assert_same_results(an1, an2, 'csv')
 
     def test_scalar_readings_lists_roundtrip(self):
-        """C′空 / m_w / 环己烷 C′样 各 3 个读数：说明表里用分隔符串也逐个保真。"""
+        """C′空（每组 3 读数）/ m_w / 环己烷 C′样 各 3 个读数：逐个保真。"""
         data = self._data(c_empty=[4.05, 4.06, 4.05], mw=[25.555, 25.56, 25.553],
                           cyclo_c=[6.51, 6.52, 6.5])
         _an1, _an2, res = self._roundtrip(data, self._cfg(), 'xlsx')
         d = res['data']
-        self.assertEqual(d['c_empty'], [4.05, 4.06, 4.05])
+        self.assertEqual(d['cyclo']['c_empty'], [4.05, 4.06, 4.05])
+        self.assertEqual([s['c_empty'] for s in d['solutions']],
+                         [[4.05, 4.06, 4.05]] * 5)
         self.assertEqual(d['pycno']['mw'], [25.555, 25.56, 25.553])
         self.assertEqual(d['cyclo']['c_sample'], [6.51, 6.52, 6.5])
         self.assertEqual(res['info']['repeat']['c_empty'], 3)
+
+    def test_per_row_c_empty_is_used_by_each_solution(self):
+        """C′空 按测量行记（2026-12-15）：每组 ε 用它自己那组 C′空 修正 C_分；
+        旧版顶层全局 c_empty 数据仍兼容读入（分发到每一行，结果不变）。"""
+        data = self._data()
+        data['solutions'][0]['c_empty'] = [4.20, 4.20]
+        an = self.dipole.analyze(data, self._cfg())
+        C0 = an['C0']
+        want0 = (an['solutions'][0]['c_mean'] - (4.20 - C0)) / C0
+        want1 = (an['solutions'][1]['c_mean'] - (4.05 - C0)) / C0
+        self.assertAlmostEqual(an['solutions'][0]['eps'], want0, places=12)
+        self.assertAlmostEqual(an['solutions'][1]['eps'], want1, places=12)
+        # 旧全局 C′空：没有逐行 c_empty 字段也照旧算得出来
+        sample = self.dipole.sample_data()
+        old = {
+            'T': 20.7, 'c_empty': [4.05, 4.05],
+            'cyclo': {'c_sample': [6.51, 6.51], 'rho': [0.77845]},
+            'solutions': [
+                {'m_butanol': s['m_butanol'], 'm_solvent': s['m_solvent'],
+                 'c_sample': s['c_sample'], 'rho': s['rho']}
+                for s in sample['solutions']],
+            'butanol': {'rho_de45': [0.80955], 'n': 1.3988},
+            'pycno': {'m0': 20.486, 'mw': [25.555, 25.555], 'mB': 24.598},
+        }
+        an_old = self.dipole.analyze(old, self._cfg())
+        self.assertAlmostEqual(an_old['mu'], 1.6627369170998, places=8)
+        self.assertEqual(an_old['warnings'], [])
 
     # ------------------------------------------------------------ 数量
     def test_concentration_counts_not_hardcoded(self):
@@ -331,7 +365,7 @@ class DataTableRoundTripTests(unittest.TestCase):
         self._assert_same_results(an1, an2, 'tamper')
 
     def test_missing_info_item_keeps_current(self):
-        """说明表缺某行（如 C′空）：该项沿用界面当前值，并且**必须告警**。"""
+        """说明表缺某行（如环己烷 C′空）：该项沿用界面当前值，并且**必须告警**。"""
         import openpyxl
         base = self.dipole.normalize_data(self._data(c_empty=[9.99, 9.99]))
         with tempfile.TemporaryDirectory() as tmp:
@@ -341,12 +375,13 @@ class DataTableRoundTripTests(unittest.TestCase):
             wb = openpyxl.load_workbook(str(src))
             ws = wb['说明']
             for row in range(2, ws.max_row + 1):
-                if str(ws.cell(row=row, column=1).value or '').startswith('C′空'):
+                if str(ws.cell(row=row, column=1).value or '').startswith(
+                        '环己烷 C′空'):
                     ws.delete_rows(row)
                     break
             wb.save(str(src))
             res = self.importdata.read('a.xlsx', src.read_bytes(), base)
-        self.assertEqual(res['data']['c_empty'], [9.99, 9.99],
+        self.assertEqual(res['data']['cyclo']['c_empty'], [9.99, 9.99],
                          '缺失项应沿用当前界面值，不是示例默认值')
         self.assertTrue(any('C′空' in w for w in res['warnings']), res['warnings'])
 
@@ -368,13 +403,16 @@ class DataTableRoundTripTests(unittest.TestCase):
                 covered.setdefault(tuple(spec[1]), key)
         missing = [self.importdata._INFO_LABELS[spec[1]]
                    for spec in self.importdata._INFO_MAP.values()
-                   if tuple(spec[1]) not in covered]
+                   if tuple(spec[1]) not in covered
+                   and tuple(spec[1]) != ('c_empty',)]   # 旧全局 C′空由新两处覆盖
         self.assertEqual(missing, [], '说明表没有任何一个别名覆盖这些路径：%s'
                          % missing)
         sol_head = set(self.importdata._head_key(h)
                        for h in sheets['溶液数据'][0])
         for need in ('正丁醇质量', '溶液总质量', 'ρ'):
             self.assertIn(need, sol_head)
+        self.assertTrue(any(h.startswith("c'空") for h in sol_head),
+                        '溶液数据表应有逐行 C′空 列：%s' % sorted(sol_head))
         # 别名与主标签解析到同一路径（旧表标签不许悄悄改指别的字段）
         for alias, main in (('比重瓶m0', '比重瓶m0(空瓶)'),
                             ('比重瓶m_w(水)', '比重瓶m_w(瓶+水)'),
@@ -479,6 +517,7 @@ class DataTableRoundTripTests(unittest.TestCase):
         self.assertEqual(s['m_butanol'], 0.496)
         self.assertEqual(s['m_solvent'], 11.488)
         self.assertEqual(s['rho'], [0.778750])
+        self.assertEqual(s['c_empty'], [4.05, 4.05])
         self.assertEqual(res['config']['mass_mode'], 'total')
         self.assertTrue(any('旧版 m₁/m₂' in w for w in res['warnings']),
                         res['warnings'])
@@ -678,7 +717,10 @@ class ServerEndpointTests(unittest.TestCase):
             self.assertTrue(imp['ok'])
             dn = self.srv.dipole.normalize_data(payload['data'])
             self.assertEqual(imp['data']['T'], dn['T'])
-            self.assertEqual(imp['data']['c_empty'], dn['c_empty'])
+            self.assertEqual(imp['data']['cyclo']['c_empty'],
+                             dn['cyclo']['c_empty'])
+            self.assertEqual([s['c_empty'] for s in imp['data']['solutions']],
+                             [s['c_empty'] for s in dn['solutions']])
             self.assertEqual([s['c_sample'] for s in imp['data']['solutions']],
                              [s['c_sample'] for s in dn['solutions']])
             # config 只含白名单键（_coerce 过滤后不应冒出野键）

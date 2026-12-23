@@ -43,9 +43,12 @@ SYMBOLS = {
     r'\sum': '∑', r'\prod': '∏', r'\int': '∫',
     r'\lbrack': '[', r'\rbrack': ']', r'\{': '{', r'\}': '}',
     r'\%': '%', r'\&': '&', r'\#': '#', r'\_': '_',
-    r'\quad': '\u2003', r'\qquad': '\u2003\u2003',
-    r'\;': '\u2009', r'\:': '\u2005', r'\,': '\u2006', r'\!': '',
-    r'\\': '\u2003\u2003',          # 换行符在单行公式里当作宽间隔
+    # 间距一律用普通 ASCII 空格：Cambria Math / WPS 对 U+2003 等 Unicode
+    # 空格会缺字形显示成方块（用户 2026-12-15 截图：\qquad → □□）。
+    # 普通空格 1 个约 2.3 pt（10.5 pt 字号），4 个≈\quad、8 个≈\qquad。
+    r'\quad': '    ', r'\qquad': '        ',
+    r'\;': ' ', r'\:': ' ', r'\,': ' ', r'\!': '',
+    r'\\': '        ',          # 换行符在单行公式里当作宽间隔
 }
 
 RELATION_OPS = set('=<>≤≥≠≈≡∝→←⇒+-±∓⋅×÷')
@@ -76,6 +79,9 @@ _UPRIGHT_OPERATORS = set('∂∑∏∐Δ∇')
 def _math_sty(c):
     """数学 run 的字体样式：'i'（斜体，即不写 m:sty，用 Word 默认）/ 'p'（正体）。"""
     if c in _UPRIGHT_OPERATORS:
+        return 'p'
+    if '\u3400' <= c <= '\u9fff':
+        # 公式里的汉字下标（ε_{环}、C'_{空}、C_{分}、C'_{样}）是说明性标记，正体
         return 'p'
     if unicodedata.combining(c):
         # 组合附加符（U+0304 上划线 m̄、U+0302 x̂ …）必须跟**基字符**同体，
@@ -347,7 +353,7 @@ def _append_unit(out, text):
             i += 6
             continue
         if text.startswith('\\,', i) or text.startswith('\\ ', i):
-            out.append(_mrun('\u2009', 'p'))
+            out.append(_mrun(' ', 'p'))
             i += 2
             continue
         if text.startswith('\u22c5', i) or text.startswith('\u00b7', i):
@@ -383,17 +389,25 @@ _SZ = '<w:sz w:val="21"/><w:szCs w:val="21"/>'
 
 
 def _mrun(text, sty='i'):
-    """一个数学 run。sty: 'i' 斜体(默认), 'p' 正体。"""
+    """一个数学 run。sty: 'i' 斜体(默认), 'p' 正体。
+
+    w:rFonts 必须显式带 w:eastAsia，且写成非默认的「仿宋」：公式里有中文
+    下标（ε_{环}、C'_{空}、C_{分}、C'_{样}），Cambria Math 没有汉字字形，
+    不写 eastAsia 时 Word 会自己回退、但 WPS / 微信预览等渲染器按 Cambria
+    Math 找字，汉字全变成正方形方框（用户反馈「公式有几个正方形框」）。
+    不能写 docDefaults 的默认字体「宋体」——Word 另存时会把它当冗余裁掉，
+    而「仿宋」会被保留（课程参考报告的公式中文下标用的也是仿宋）。
+    """
     if text == '':
         return ''
+    fonts = ('<w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"'
+             ' w:eastAsia="仿宋"/>')
     rpr = ''
     if sty == 'p':
         rpr = ('<m:rPr><m:sty m:val="p"/></m:rPr>'
-               '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>'
-               + _SZ + '</w:rPr>')
+               '<w:rPr>' + fonts + _SZ + '</w:rPr>')
     else:
-        rpr = ('<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>'
-               + _SZ + '</w:rPr>')
+        rpr = '<w:rPr>' + fonts + _SZ + '</w:rPr>'
     return '<m:r>%s<m:t xml:space="preserve">%s</m:t></m:r>' % (rpr, escape(text))
 
 
@@ -814,10 +828,10 @@ class _Parser:
             self.i += 2
             while not self.eof() and self.s[self.i] in ' \t':
                 self.i += 1
-            return _Node(_mrun('\u2009', 'p'), is_atom=True)
+            return _Node(_mrun(' ', 'p'), is_atom=True)
         if nxt == '\\':
             self.i += 2
-            return _Node(_mrun('\u2003\u2003', 'p'), is_atom=True)
+            return _Node(_mrun('        ', 'p'), is_atom=True)
 
         # 先匹配最长命令名
         name = None

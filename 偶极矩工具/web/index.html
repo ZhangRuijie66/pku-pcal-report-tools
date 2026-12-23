@@ -151,18 +151,21 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
       <h2>实验条件</h2>
       <div class="grid3">
         <div class="field"><label>实验温度 /℃</label><input type="number" step="0.1" id="T"></div>
-        <div class="field"><label>C′空₁ /pF</label><input type="number" step="0.01" id="c_empty_0"></div>
-        <div class="field"><label>C′空₂ /pF</label><input type="number" step="0.01" id="c_empty_1"></div>
       </div>
       <div class="grid4">
         <div class="field"><label>环己烷 ρ₁ /(g·cm⁻³)</label><input type="number" step="0.00001" id="rho_cyc_0"></div>
         <div class="field"><label>环己烷 ρ₂ /(g·cm⁻³)</label><input type="number" step="0.00001" id="rho_cyc_1"></div>
+        <div class="field"><label>环己烷 C′空₁ /pF</label><input type="number" step="0.01" id="c_cyc_empty_0"></div>
+        <div class="field"><label>环己烷 C′空₂ /pF</label><input type="number" step="0.01" id="c_cyc_empty_1"></div>
         <div class="field"><label>环己烷 C′样₁ /pF</label><input type="number" step="0.01" id="c_cyc_0"></div>
         <div class="field"><label>环己烷 C′样₂ /pF</label><input type="number" step="0.01" id="c_cyc_1"></div>
         <div class="field"><label>正丁醇 ρ(DE45)₁</label><input type="number" step="0.00001" id="rho_but_0"></div>
         <div class="field"><label>正丁醇 ρ(DE45)₂</label><input type="number" step="0.00001" id="rho_but_1"></div>
         <div class="field"><label>正丁醇 n</label><input type="number" step="0.0001" id="n_but"></div>
       </div>
+      <p class="hint">电容测量：每次测完 C′样 后吹干电容池测 C′空（每组平行各两次）。
+        环己烷填自己的 C′空₁/₂ 与 C′样₁/₂；五组溶液在下方「五组溶液」表里
+        各行分别填各自的 C′空₁/₂ 与 C′样₁/₂。</p>
       <div class="grid3">
         <div class="field"><label>比重瓶 m₀（空瓶）/g</label><input type="number" step="0.001" id="m0"></div>
         <div class="field"><label>m_w（瓶 + 水）₁ /g</label><input type="number" step="0.001" id="mw_0"></div>
@@ -229,7 +232,8 @@ td input[type=number]:focus{outline:2px solid rgba(31,111,235,.16);border-color:
       <div class="btnrow">
         <button class="btn mini" id="btnAddSol">+ 添加一行</button>
         <span class="hint" style="margin:0">第一列是<b>正丁醇质量</b>；第二列按「处理与文献值」里的选择，
-          是<b>溶液总质量</b>（默认）或<b>环己烷质量</b>。C′样 与 ρ 各填两次平行。</span>
+          是<b>溶液总质量</b>（默认）或<b>环己烷质量</b>。每次测完 C′样 吹干电容池测 C′空：
+          C′空、C′样 与 ρ 各填两次平行。</span>
       </div>
     </section>
   </aside>

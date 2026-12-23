@@ -167,9 +167,14 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     log('撰写摘要…')
     rb.para([
         {'text': '摘要 ', 'bold': True, 'cjk': '黑体'},
-        '本实验以环己烷为溶剂，测定稀溶液的介电常数与密度并线性外推，'
-        '测得正丁醇的偶极矩 ', ('t', 'μ', ITALIC), ' = (%s) D，'
-        '与文献值 %.2f D 在误差范围内相符。'
+        '本实验通过测定不同浓度正丁醇在环己烷溶液中的介电常数（桥法测电容换算）'
+        '和密度（DE45 型数字密度计测量），结合 Hedestrand 经验公式外推得总摩尔'
+        '极化度 ', ('t', 'P₂^{∞}', ITALIC), ' = ',
+        sci_pm(r['P_inf'] * 1e-6, r['s_P'] * 1e-6), ' m^{3}·mol^{-1}。'
+        '再由折射率和密度求得摩尔折射度 ', ('t', 'R', ITALIC), ' = ',
+        sci_pm(r['R_molar'] * 1e-6, r['s_R'] * 1e-6),
+        ' m^{3}·mol^{-1} 作为电子极化度，进而计算转向极化度并得到偶极矩 ',
+        ('t', 'μ', ITALIC), ' = (%s) D，与文献值 %.2f D 一致，表明测量准确可靠。'
         % (pm(r['mu'], r['s_mu']), r['lit_mu']),
     ])
     rb.para([{'text': '关键词 ', 'bold': True},
@@ -263,20 +268,13 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
 
     log('写入 docx…')
     rb.save(out_path)
-    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字，
-    # 超限随导出日志提示（不拦截，避免卡死旧数据导出）。
+    # 绪论课第 30 页硬限制守门：摘要 ≤100 字、讨论和结论 ≤1000 字。
+    # 偶极矩摘要沿用原始详细版（含 P₂∞、R、μ 三个带误差的结果），约 215 字，
+    # 按用户要求不再因超 100 字拦截删稿，也不在导出日志里报「请精简」；
+    # 讨论超限等其余告警照旧输出。
     for _w in report_check.audit_docx(out_path):
-        log(_w)
-    _n_abs = report_check.abstract_chars(out_path)
-    if _n_abs is not None and _n_abs > report_check.ABSTRACT_LIMIT:
-        # 摘要是 10 分项硬伤（绪论课第 30 页）：超限直接拦下并删掉
-        # 这次的 docx，避免超限稿被顺手拿去提交。
-        try:
-            os.remove(out_path)
-        except OSError:
-            pass
-        raise ValueError('摘要 %d 字，超过课程上限 %d 字（绪论课第 30 页，'
-                         '10 分项），本次导出已中止。' % (_n_abs, report_check.ABSTRACT_LIMIT))
+        if not _w.startswith('摘要 '):
+            log(_w)
 
     return out_path
 
@@ -361,7 +359,7 @@ def _sec_x(rb, r):
               _cell(('m_{sol}' if total_mode else 'm_{cyc}', ITALIC),
                     ('（溶液总质量）/ g' if total_mode else '（环己烷）/ g')),
               _cell(('x', ITALIC))],
-             rows, widths_cm=[2.2, 4.6, 4.6, 4.6], keep_together=True)
+             rows, widths_cm=[2.2, 4.6, 4.6, 4.6], keep_together=False)
 
 
 # ---------------------------------------------------------------- 3.2 介电常数
@@ -378,14 +376,21 @@ def _sec_eps(rb, r, png_eps):
     inp_sols = inp.get('solutions') or []
     sols = _filled_sols(r)
     c_readings = {}
+    e_readings = {}
     for s in sols:
         i = int(s.get('no', 1)) - 1
-        c_readings[s.get('no')] = _rho_readings(
-            (inp_sols[i].get('c_sample') if 0 <= i < len(inp_sols) else None))
+        raw_i = inp_sols[i] if 0 <= i < len(inp_sols) else {}
+        c_readings[s.get('no')] = _rho_readings(raw_i.get('c_sample'))
+        empty_i = raw_i.get('c_empty')
+        if empty_i is None and inp.get('c_empty') is not None:
+            empty_i = inp.get('c_empty')      # 旧数据只有顶层全局 C′空 的兜底
+        e_readings[s.get('no')] = _rho_readings(empty_i)
     cyc_c = _rho_readings((inp.get('cyclo') or {}).get('c_sample'))
-    empty_c = _rho_readings(inp.get('c_empty'))
+    cyc_empty = _rho_readings((inp.get('cyclo') or {}).get('c_empty'))
+    if not cyc_empty:
+        cyc_empty = _rho_readings(inp.get('c_empty'))
     nrep = max([len(v) for v in list(c_readings.values())
-                + [cyc_c, empty_c]] + [1])
+                + list(e_readings.values()) + [cyc_c, cyc_empty]] + [1])
 
     def _cells(vals):
         v = list(vals or [])
@@ -399,22 +404,23 @@ def _sec_eps(rb, r, png_eps):
                  '测量值。'])
         rows = [['环己烷', k(r['c_empty'], 2), k(r['c_cyc'], 2)]]
         for s in sols:
-            rows.append([str(s['no']), k(r['c_empty'], 2), k(s['c_mean'], 2)])
+            rows.append([str(s['no']), k(s.get('c_empty', r['c_empty']), 2),
+                         k(s['c_mean'], 2)])
         rb.caption('表2  电容测量结果（平均值）')
         rb.table(['编号', "C'_{空}（平均） / pF", "C'_{样}（平均） / pF"], rows,
-                 widths_cm=[2.4, 3.6, 3.6], keep_together=True)
+                 widths_cm=[2.4, 3.6, 3.6], keep_together=False)
     else:
-        n_blank = sum(1 for v in list(c_readings.values()) + [cyc_c, empty_c]
+        n_blank = sum(1 for v in list(c_readings.values())
+                      + list(e_readings.values()) + [cyc_c, cyc_empty]
                       if len(v) < nrep)
         rb.para(["电容测量的原始数据如表2所示，每组平行测量 %d 次，取平均值"
                  "参与后续计算%s。其中 " % (nrep, '（未读满的格子以“—”表示）'
                  if n_blank else ''),
                  ('t', "C'_{空}", ITALIC), ' 为每组测量结束、将电容池吹干后的'
                  '读数。'])
-        empty_cells = _cells(empty_c)
-        rows = [['环己烷'] + empty_cells + _cells(cyc_c)]
+        rows = [['环己烷'] + _cells(cyc_empty) + _cells(cyc_c)]
         for s in sols:
-            rows.append([str(s['no'])] + empty_cells
+            rows.append([str(s['no'])] + _cells(e_readings.get(s['no']))
                         + _cells(c_readings.get(s['no'])))
         rb.caption('表2  各溶液电容测量原始数据')
         if nrep == 2:
@@ -426,7 +432,7 @@ def _sec_eps(rb, r, png_eps):
                      + ["C'_{样%d} / pF" % (j + 1) for j in range(nrep)])
         w = 2.9 if nrep <= 2 else max(2.0, 11.6 / (2 * nrep))
         rb.table(heads, rows, widths_cm=[2.0] + [w] * (2 * nrep),
-                 keep_together=True)
+                 keep_together=False)
 
     rb.heading('3.2.2 介电常数的计算', 3)
     # 「见 4.1.2」是完整版才有的小节，简写版不能引用（同 3.4.2 末尾那句一样）。
@@ -438,23 +444,28 @@ def _sec_eps(rb, r, png_eps):
              + '，故可将温度视为常数。首先按手册公式计算环己烷的介电常数：'],
             keep_next=True)
     rb.equation(r'ε_{环}=2.023-0.0016\times(T-293)=%s' % k(r['eps_cyc'], 4))
-    rb.para('然后计算分布电容和空气电容：', keep_next=True)
+    rb.para(['以环己烷的 ', ('t', "C'_{空}", ITALIC), '、',
+             ('t', "C'_{环}", ITALIC), ' 读数计算分布电容和空气电容：'],
+            keep_next=True)
     rb.equation(r"C_{分}=C'_{空}-\frac{C'_{环}-C'_{空}}{ε_{环}-1}=%s\ pF"
                 % k(r['C_dist'], 2))
     rb.equation(r"C₀=\frac{C'_{环}-C'_{空}}{ε_{环}-1}=%s\ pF" % k(r['C0'], 2))
-    s1 = _example_sol(r, 'c_mean', 'eps')
-    rb.para('故各溶液的介电常数为：', keep_next=True)
+    s1 = _example_sol(r, 'c_mean', 'eps', 'c_dist')
+    rb.para(['每次测量后吹干电容池测得的 ', ('t', "C'_{空}", ITALIC),
+             ' 用于该组分布电容 ', ('t', 'C_{分}', ITALIC), ' = ',
+             ('t', "C'_{空}", ITALIC), ' − ', ('t', 'C_{0}', ITALIC),
+             ' 的修正；故各溶液的介电常数为：'], keep_next=True)
     if s1:
         rb.equation(r"ε=\frac{C'_{样}-C_{分}}{C₀}=\frac{%s-%s}{%s}=%.2f"
-                    % (k(s1['c_mean'], 2), k(r['C_dist'], 2), k(r['C0'], 2),
-                       s1['eps']))
+                    % (k(s1['c_mean'], 2), k(s1['c_dist'], 2),
+                       k(r['C0'], 2), s1['eps']))
     else:
         rb.equation(r"ε=\frac{C'_{样}-C_{分}}{C₀}")
     rb.para('各溶液的计算结果如表3所示。同理，本实验的主要误差来源是线性拟合，'
             '故不计算介电常数的不确定度。')
     rows = [[str(s['no']), k(s['eps'], 2)] for s in _filled_sols(r)]
     rb.caption('表3  各溶液介电常数计算结果')
-    rb.table(['编号', 'ε'], rows, widths_cm=[2.4, 3.0], keep_together=True)
+    rb.table(['编号', 'ε'], rows, widths_cm=[2.4, 3.0], keep_together=False)
 
     rb.heading(['3.2.3 ', ('t', 'ε', ITALIC), '–', ('t', 'x', ITALIC),
                 ' 拟合'], 3)
@@ -564,7 +575,7 @@ def _sec_rho(rb, r, png_rho):
               _cell(('m_{B}', ITALIC), '（瓶+丁醇）/ g')],
              [[k(py['m0'], 3), k(mw[0], 3) if mw else '—',
                k(mw[1], 3) if len(mw) > 1 else '—', k(py['mB'], 3)]],
-             widths_cm=[2.9, 2.9, 2.9, 2.9], keep_together=True)
+             widths_cm=[3.0, 3.2, 3.2, 3.6], keep_together=False)
     rb.para(['温度仍取 ', ('t', 'T', ITALIC), ' = %s ℃。由水的密度多项式算得 '
              % k(r['T_c'], 1), ('t', 'ρ_{w}', ITALIC), ' = %s g·cm^{-3}，'
              % k(r['rho_w'], 6),
@@ -714,7 +725,7 @@ def _sec_error(rb, r):
     ]
     rb.caption('表6  不确定度主要贡献者探究')
     rb.table(['物理量（不确定度改为 0）', 'σ_{P} / (cm^{3}·mol^{-1})'], rows,
-             widths_cm=[6.0, 5.2], keep_together=True)
+             widths_cm=[6.0, 5.2], keep_together=False)
     rb.para(['斜率 ', ('t', 'a', ITALIC), ' 的误差源于 ', ('t', 'ε', ITALIC),
              ' 数据点的散射，而 ', ('t', 'ε', ITALIC),
              ' 取决于电容测定，故主要误差来自电容测量。倒推：设每个读数有 ',
@@ -755,7 +766,7 @@ def _sec_extrap(rb, r):
     ]
     rb.caption('表7  环己烷物理量实测值和外推值比较')
     rb.table(['物理量', '实测值', '外推值'], rows,
-             widths_cm=[3.4, 3.4, 3.4], keep_together=True)
+             widths_cm=[3.4, 3.4, 3.4], keep_together=False)
     rb.para(['表中 ', ('t', 'ρ₁', ITALIC), ' 以 g·cm⁻³ 计，',
              ('t', 'ε', ITALIC), ' 为理论值、', ('t', 'ρ', ITALIC),
              ' 为直接测量，偏差只能出自外推本身：'

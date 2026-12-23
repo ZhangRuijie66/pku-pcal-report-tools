@@ -722,9 +722,24 @@ class Handler(BaseHTTPRequestHandler):
                                    'has_saved': True})
             if u.path == '/api/data':
                 body = self._body()
-                data = _normalize_data(body.get('data'))
+                raw = body.get('data')
+                data = _normalize_data(raw)
                 cfg = _config_from(body)
                 path = _data_path(cfg)
+                # 旧版前端（或旧草稿）提交的是「顶层 c_empty + 行内没有 c_empty」，
+                # 且顶层 C′空 可能是空的（旧页面里的输入框读不到）：别让它把
+                # 已保存的逐行 C′空 清空。新界面每行带 c_empty 键，不走这里。
+                if isinstance(raw, dict) and 'c_empty' in raw \
+                        and 'c_empty' not in (raw.get('cyclo') or {}) \
+                        and all('c_empty' not in (s or {})
+                                for s in (raw.get('solutions') or [])) \
+                        and not dipole._any_num(raw.get('c_empty')) \
+                        and os.path.exists(path):
+                    old = _normalize_data(load_data(path))
+                    data['cyclo']['c_empty'] = old['cyclo']['c_empty']
+                    for i, row in enumerate(data['solutions']):
+                        if i < len(old['solutions']):
+                            row['c_empty'] = old['solutions'][i]['c_empty']
                 # 写盘与 STATE 更新放同一把锁：原来 STATE['data'] 在锁外写，
                 # 会与 _analysis() 里的 STATE.update 交叉，读到混合态。
                 with LOCK:

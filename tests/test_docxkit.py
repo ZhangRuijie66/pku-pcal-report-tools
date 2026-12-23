@@ -266,6 +266,14 @@ class DocxKitIndexTests(unittest.TestCase):
         self.assertEqual(self.dk._sub_chunks('Ni-1'),
                          [('Ni', True), ('-', True), ('1', True)])
 
+    def test_single_cjk_subscript_is_upright(self):
+        # 用户 2026-12-15 截图：表头 C'_{空}、C'_{样} 的汉字下标被排成斜体。
+        # 汉字 .isalpha() 为 True，不能按「单字母变量」判斜体。
+        for ch in ('空', '样', '环', '分'):
+            self.assertEqual(self.dk._sub_chunks(ch), [(ch, True)])
+        # 真正的单字母变量下标仍是斜体
+        self.assertEqual(self.dk._sub_chunks('V'), [('V', False)])
+
 
 class DocxKitNestedBraceTests(unittest.TestCase):
     """嵌套花括号上下标（σ_{P₂^{∞}}）——2026-11-07 审计的 P0。

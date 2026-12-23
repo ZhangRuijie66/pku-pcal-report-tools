@@ -62,13 +62,15 @@ REP = 2        # c_empty / 溶液 c_sample / 环己烷 c_sample / pycno.mw 的�
 def _blank_row(rho_cells=REP):
     # 2026-12 起溶液称量键名自解释：m_butanol（正丁醇质量）/ m_solvent
     # （第二项称量，是什么由 config 的 mass_mode 决定）
-    return {'m_butanol': None, 'm_solvent': None, 'c_sample': [None] * REP,
+    # 2026-12-15 起 C′空 按测量行分别记（每行 2 格：每次测完 C′样 吹干后测）
+    return {'m_butanol': None, 'm_solvent': None,
+            'c_empty': [None] * REP, 'c_sample': [None] * REP,
             'rho': [None] * rho_cells}
 
 
 EMPTY_SHAPE = {'T': None,
-               'c_empty': [None] * REP,
-               'cyclo': {'c_sample': [None] * REP, 'rho': [None] * REP},
+               'cyclo': {'c_empty': [None] * REP,
+                         'c_sample': [None] * REP, 'rho': [None] * REP},
                'solutions': [_blank_row() for _ in range(SOL_N)],
                'butanol': {'rho_de45': [None] * REP, 'n': None},
                'pycno': {'m0': None, 'mw': [None] * REP, 'mB': None}}
@@ -87,6 +89,7 @@ def _all_blank_rows(rows):
     return all(r['m_butanol'] is None and r['m_solvent'] is None
                and all(v is None for v in (r['rho'] if isinstance(
                    r['rho'], (list, tuple)) else [r['rho']]))
+               and r['c_empty'] and all(v is None for v in r['c_empty'])
                and r['c_sample'] and all(v is None for v in r['c_sample'])
                for r in rows)
 
@@ -184,7 +187,9 @@ class DipoleDefaultDataTests(unittest.TestCase):
         self.assertEqual(len(s['data']['solutions']), SOL_N)
         self.assertTrue(_all_blank_rows(s['data']['solutions']),
                         s['data']['solutions'])
-        self.assertEqual(len(s['data']['c_empty']), REP)
+        self.assertEqual(len(s['data']['cyclo']['c_empty']), REP)
+        self.assertTrue(all(len(r['c_empty']) == REP
+                            for r in s['data']['solutions']))
         self.assertEqual(len(s['data']['pycno']['mw']), REP)
         self.assertEqual(len(s['data']['cyclo']['c_sample']), REP)
         # 密度格子也按 REP_CELLS 铺 2 格（电容、密度都测两次），读数全 None
@@ -225,7 +230,10 @@ class DipoleDefaultDataTests(unittest.TestCase):
         self.assertEqual(sorted(empty), sorted(sample))
         # 行列规模与示例一致（只借形状不借数值，见 test_skeleton…）
         self.assertEqual(len(empty['solutions']), len(sample['solutions']))
-        self.assertEqual(len(empty['c_empty']), len(sample['c_empty']))
+        self.assertEqual(len(empty['cyclo']['c_empty']),
+                         len(sample['cyclo']['c_empty']))
+        self.assertEqual([len(r['c_empty']) for r in empty['solutions']],
+                         [len(r['c_empty']) for r in sample['solutions']])
         self.assertEqual(len(empty['cyclo']['c_sample']),
                          len(sample['cyclo']['c_sample']))
         self.assertEqual(len(empty['pycno']['mw']), len(sample['pycno']['mw']))
@@ -260,8 +268,8 @@ class DipoleDefaultDataTests(unittest.TestCase):
                                 {'config': {'student_name': '测试甲',
                                             'student_id': 'T0000001'},
                                  'data': {'T': None,
-                                          'c_empty': [None, None],
-                                          'cyclo': {'c_sample': [None],
+                                          'cyclo': {'c_empty': [None, None],
+                                                    'c_sample': [None],
                                                     'rho': None},
                                           'solutions': [_blank_row()
                                                         for _ in range(SOL_N)],
@@ -434,9 +442,13 @@ class DipoleDefaultDataTests(unittest.TestCase):
         self.assertIsNone(n({'T': None})['T'])
         # 数组空位保留成 None（保住格子位次），不是被 filter 掉——
         # 但数值一个都不许是示例值。
-        self.assertEqual(n({'c_empty': ['x', '']})['c_empty'], [None, None])
+        ce_bad = n({'c_empty': ['x', '']})
+        self.assertNotIn('c_empty', ce_bad)
+        self.assertEqual(ce_bad['cyclo']['c_empty'], [None, None])
+        self.assertEqual(ce_bad['solutions'][0]['c_empty'], [None, None])
         self.assertEqual(n({'cyclo': {}})['cyclo'],
-                         {'c_sample': [None, None], 'rho': [None, None]})
+                         {'c_empty': [None, None],
+                          'c_sample': [None, None], 'rho': [None, None]})
         self.assertEqual(n({'butanol': {'n': ''}}),
                          dict(EMPTY_SHAPE, butanol={'rho_de45': [None, None],
                                                     'n': None}))
@@ -450,6 +462,7 @@ class DipoleDefaultDataTests(unittest.TestCase):
         row = n({'solutions': [{'m1': 6.70, 'c_sample': ['6.70', 'x', '']}]})
         self.assertEqual(row['solutions'],
                          [{'m_butanol': 6.7, 'm_solvent': None,
+                           'c_empty': [None, None],
                            'c_sample': [6.7, None, None],
                            'rho': [None, None]}])
         # 整行皆空 = 界面上刚点「+ 添加一行」还没填 → **保留**（旧版丢掉它，
@@ -458,7 +471,9 @@ class DipoleDefaultDataTests(unittest.TestCase):
                          [_blank_row(REP), _blank_row(REP)])
         # 显式给了空列表 = 已保存数据就是 0 行：尊重原样，不铺示例规模的行
         self.assertEqual(n({'solutions': []})['solutions'], [])
-        self.assertEqual(n({'c_empty': []})['c_empty'], [])
+        ce_empty = n({'c_empty': []})
+        self.assertNotIn('c_empty', ce_empty)
+        self.assertEqual(ce_empty['cyclo']['c_empty'], [None, None])
         self.assertTrue(self.dip.is_empty_data({'solutions': [{}]}))
         self.assertFalse(self.dip.is_empty_data({'T': '20.7'}))
         self.assertFalse(self.dip.is_empty_data({'solutions': [{'rho': 0}]}))

@@ -214,6 +214,9 @@ _INFO_MAP = {
     '第二项称量口径(mass_mode)': ('cfg', 'mass_mode', 'mass_mode'),
     '报告版本(report_version)': ('cfg', 'report_version', 'report_version'),
     '实验温度t': ('data', ('T',), 'num'),
+    # 新版导出：C′空 按测量行分别记，环己烷那一组在说明表、各组溶液在溶液表
+    "环己烷c'空": ('data', ('cyclo', 'c_empty'), 'list'),
+    # 旧版导出的全局 C′空 /pF（继续认，回读时分发到各行）
     "c'空": ('data', ('c_empty',), 'list'),
     '环己烷ρ': ('data', ('cyclo', 'rho'), 'list'),
     "环己烷c'样": ('data', ('cyclo', 'c_sample'), 'list'),
@@ -238,7 +241,8 @@ _INFO_LABELS = {
     'sigma_c_check': '电容误差假设 σ_C′', 'sigma_T_check': '温度波动假设 σ_T',
     'P_atom_frac': '原子极化度占比',
     'mass_mode': '第二项称量口径', 'report_version': '报告版本',
-    ('T',): '实验温度 T', ('c_empty',): 'C′空 读数',
+    ('T',): '实验温度 T', ('c_empty',): 'C′空 读数（旧版全局）',
+    ('cyclo', 'c_empty'): '环己烷 C′空 读数',
     ('cyclo', 'rho'): '环己烷 ρ', ('cyclo', 'c_sample'): '环己烷 C′样',
     ('butanol', 'rho_de45'): '正丁醇 ρ(DE45)', ('butanol', 'n'): '正丁醇 n_D',
     ('pycno', 'm0'): '比重瓶 m₀（空瓶）', ('pycno', 'mw'): '比重瓶 m_w（瓶+水）',
@@ -349,10 +353,15 @@ def _column_roles(headers):
     是长度 1 的列表（向后兼容，口径 1+2）。
     x（算出）/ ε（算出）两列是换算值，故意不认（口径 3）。
     """
-    roles = {'mb': None, 'ms': None, 'mode': None, 'rho': [], 'cs': []}
+    roles = {'mb': None, 'ms': None, 'mode': None,
+             'rho': [], 'cs': [], 'ce': []}
     for j, raw in enumerate(headers):
         key = _head_key(raw)
         if not key:
+            continue
+        m = re.match(r"^c'?空(\d+)$", key)
+        if m:
+            roles['ce'].append((int(m.group(1)), j))
             continue
         m = re.match(r"^c'?样(\d+)$", key)
         if m:
@@ -380,6 +389,7 @@ def _column_roles(headers):
             elif mode == 'legacy' and roles['mode'] is None:
                 roles['mode'] = 'legacy'
     roles['cs'].sort()
+    roles['ce'].sort()
     roles['rho'].sort()
     return roles
 
@@ -413,13 +423,19 @@ def _finish_solution(no_row, s, warnings, label):
     """
     cs = _trim(s.get('c_sample') or [])
     rho = _trim(_as_list(s.get('rho')))
-    if None in (s.get('m_butanol'), s.get('m_solvent')) or not cs \
-            or not any(v is not None for v in rho):
-        warnings.append('%s：缺少正丁醇质量/第二项称量/ρ 或任何 C′样读数，'
-                        '该行已跳过（偶极矩内核要求四点齐全）' % label)
+    has_ce = 'c_empty' in s
+    ce = [v for v in (s.get('c_empty') or []) if v is not None] if has_ce else []
+    if (None in (s.get('m_butanol'), s.get('m_solvent')) or not cs
+            or not any(v is not None for v in rho)
+            or (has_ce and not ce)):
+        warnings.append('%s：缺少正丁醇质量/第二项称量/ρ/C′空 或任何 C′样读数，'
+                        '该行已跳过（偶极矩内核要求各读数齐全）' % label)
         return None
-    return {'m_butanol': s['m_butanol'], 'm_solvent': s['m_solvent'],
-            'c_sample': cs, 'rho': rho}
+    out = {'m_butanol': s['m_butanol'], 'm_solvent': s['m_solvent'],
+           'c_sample': cs, 'rho': rho}
+    if has_ce:
+        out['c_empty'] = ce
+    return out
 
 
 def _parse_solutions(grid, warnings):
@@ -445,6 +461,9 @@ def _parse_solutions(grid, warnings):
             return _num(raw[j]) if j is not None and j < len(raw) else None
 
         s = {'m_butanol': get(roles['mb']), 'm_solvent': get(roles['ms'])}
+        if roles['ce']:
+            s['c_empty'] = [v for v in (get(j) for _, j in roles['ce'])
+                            if v is not None]
         cs = [get(j) for _, j in roles['cs']]
         # 中间缺读数的按 None 洞处理：_finish_solution 判为读数不全都跳过？
         # 不会——先裁中间洞以外只剩尾部才致命；这里保持与导出一致：读数逐个收，
@@ -496,8 +515,15 @@ def _read_csv(raw, cfg, data_patch, found, warnings):
             colkey = _head_key(r[2]) if len(r) > 2 else ''
             val = _num(r[3]) if len(r) > 3 else None
             m = re.match(r"^c'?样(\d+)$", colkey)
+            me = re.match(r"^c'?空(\d+)$", colkey)
             mr = re.match(r"^ρ(\d*)$", colkey)
-            if m:
+            if me:
+                if val is not None:
+                    lst = sols.setdefault(no, {}).setdefault('c_empty', [])
+                    while len(lst) < int(me.group(1)) - 1:
+                        lst.append(None)
+                    lst.append(val)
+            elif m:
                 if val is not None:
                     lst = sols.setdefault(no, {}).setdefault('c_sample', [])
                     while len(lst) < int(m.group(1)) - 1:
@@ -530,6 +556,9 @@ def _read_csv(raw, cfg, data_patch, found, warnings):
     for no in sorted(sols):
         s = dict(sols[no])
         s['c_sample'] = [v for v in (s.get('c_sample') or []) if v is not None]
+        if 'c_empty' in s:
+            s['c_empty'] = [v for v in (s.get('c_empty') or [])
+                            if v is not None]
         done = _finish_solution(no, s, warnings, '序号 %s 那一组' % no)
         if done:
             ordered.append(done)
@@ -616,6 +645,11 @@ def read(name, raw, base_data=None):
     # 同一个字段可以有多个标签别名（新旧导出表都认）：
     # 只要该路径被任一别名命中就算齐，否则会把别名当成「缺行」。
     hit_paths = {tuple(_INFO_MAP[k][1]) for k in found if k in _INFO_MAP}
+    # C′空 的旧全局行与新「环己烷 C′空」行互为别名：任一出现即算齐
+    if ('c_empty',) in hit_paths:
+        hit_paths.add(('cyclo', 'c_empty'))
+    if ('cyclo', 'c_empty') in hit_paths:
+        hit_paths.add(('c_empty',))
     missing = []
     seen_paths = set()
     for key, spec in _INFO_MAP.items():
@@ -632,6 +666,33 @@ def read(name, raw, base_data=None):
         raise ImportDataError('数据表里没有读到任何完整的溶液行（「%s」表是空的'
                               '或读数列不全）' % SHEET_SOLUTIONS)
 
+    # 旧版说明表的全局 C′空 /pF：兼容读成「所有测量行共用这组 C′空」，
+    # 写进环己烷与每组溶液行后清掉顶层键（新结构不再有顶层 C′空）。
+    legacy_ce = data_patch.get('c_empty')
+    legacy_list = None
+    if legacy_ce is not None:
+        legacy_list = (list(legacy_ce) if isinstance(legacy_ce, (list, tuple))
+                       else [legacy_ce])
+        _set_nested(data_patch, ('cyclo', 'c_empty'), list(legacy_list))
+        data_patch.pop('c_empty', None)
+
+    # 旧版溶液表没有 C′空 列：优先用表里全局 C′空；表里也没有（缺该行）时
+    # 沿用当前界面里各行的 C′空（旧口径「缺失项沿用当前值」）。
+    base_sols = (base_data or {}).get('solutions') if isinstance(base_data,
+                                                                dict) else None
+    for idx, row in enumerate(sols):
+        if 'c_empty' in row:
+            continue
+        if legacy_list is not None:
+            row['c_empty'] = list(legacy_list)
+        elif base_sols and idx < len(base_sols):
+            bce = (base_sols[idx] or {}).get('c_empty')
+            if bce is None and isinstance(base_data, dict):
+                bce = base_data.get('c_empty')
+            if bce is not None:
+                row['c_empty'] = (list(bce) if isinstance(bce, (list, tuple))
+                                  else [bce])
+
     # 说明表里的 data 片段：表里没有的项沿用 base_data，绝不静默清空。
     for path, val in _walk(data_patch):
         _set_nested(data, path, val)
@@ -639,12 +700,16 @@ def read(name, raw, base_data=None):
     # 少了的组不能拿旧数据的第 i 组残值来凑。
     data['solutions'] = sols
 
+    ce_lists = [_as_list((data.get('cyclo') or {}).get('c_empty'))]
+    ce_lists += [_as_list(s.get('c_empty')) for s in sols]
+    if not any(ce_lists):
+        ce_lists.append(_as_list(data.get('c_empty')))
     info = dict(sheets=sheets, format=fmt,
                 mass_mode=cfg.get('mass_mode'),
                 counts={'solutions': len(sols)},
                 repeat={'solutions': max([len(s['c_sample']) for s in sols] + [0]),
                         'rho': max([len(_as_list(s['rho'])) for s in sols] + [0]),
-                        'c_empty': len(data.get('c_empty') or []),
+                        'c_empty': max([len(v) for v in ce_lists] + [0]),
                         'cyclo': len((data.get('cyclo') or {}).get('c_sample') or []),
                         'cyclo_rho': len(_as_list((data.get('cyclo') or {})
                                                   .get('rho'))),

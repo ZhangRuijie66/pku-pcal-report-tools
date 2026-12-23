@@ -70,13 +70,13 @@ const _rhoList = (v) => (Array.isArray(v) ? v
 
 function dataIsEmpty(d) {
   if (!d) return true;
-  if (_num(d.T) !== null || _anyNum(d.c_empty)) return false;
+  if (_num(d.T) !== null || _anyNum(d.c_empty)) return false;   // d.c_empty 兼容旧数据
   const cy = d.cyclo || {};
-  if (_anyNum(cy.c_sample) || _anyNum(cy.rho)) return false;
+  if (_anyNum(cy.c_empty) || _anyNum(cy.c_sample) || _anyNum(cy.rho)) return false;
   for (const s of (d.solutions || [])) {
     const r = s || {};
     if (_num(r.m_butanol) !== null || _num(r.m_solvent) !== null
-      || _anyNum(r.rho)
+      || _anyNum(r.rho) || _anyNum(r.c_empty)
       || _anyNum(r.c_sample)) return false;
   }
   const bu = d.butanol || {};
@@ -142,10 +142,11 @@ function fillData(d) {
   DATA = d || {};
   const g = (v) => (v == null ? '' : v);
   $('T').value = g(DATA.T);
-  const ce = DATA.c_empty || [];
-  $('c_empty_0').value = g(ce[0]);
-  $('c_empty_1').value = g(ce[1]);
+  const legacyCe = DATA.c_empty || [];       // 旧数据顶层 C′空：分发到各行
   const cy = DATA.cyclo || {};
+  const cyCe = cy.c_empty || legacyCe;
+  $('c_cyc_empty_0').value = g(cyCe[0]);
+  $('c_cyc_empty_1').value = g(cyCe[1]);
   const cyRho = _rhoList(cy.rho);
   $('rho_cyc_0').value = g(cyRho[0]);
   $('rho_cyc_1').value = g(cyRho[1]);
@@ -174,11 +175,14 @@ function readData() {
       return el && el.value !== '' ? Number(el.value) : null;
     };
     // **空白行也原样收集**（旧版把整行皆空的行滤掉，「+ 添加一行」刚点的
-    // 空行在下次读取时被吞掉，看起来就像加不了第二行）。两个 C′样 格子
+    // 空行在下次读取时被吞掉，看起来就像加不了第二行）。三个读数数组
     // **按位收**：没填的留 null，前端/后端都据此知道这一格是「待填」。
-    // C′样 与 ρ 都是两个格子（电容、密度都测两次）。
+    // C′空 与 C′样 成对（每次测完 C′样 吹干电容池测 C′空），ρ 同口径；
+    // 每行依次是：质量 0/1、C′空 2/3、C′样 4/5、ρ 6/7。
     solutions.push({ m_butanol: get(0), m_solvent: get(1),
-                     c_sample: [get(2), get(3)], rho: [get(4), get(5)] });
+                     c_empty: [get(2), get(3)],
+                     c_sample: [get(4), get(5)],
+                     rho: [get(6), get(7)] });
   });
   const gnum = (id) => {
     const el = $(id);
@@ -186,8 +190,8 @@ function readData() {
   };
   const d = {
     T: gnum('T'),
-    c_empty: [gnum('c_empty_0'), gnum('c_empty_1')],
-    cyclo: { rho: [gnum('rho_cyc_0'), gnum('rho_cyc_1')],
+    cyclo: { c_empty: [gnum('c_cyc_empty_0'), gnum('c_cyc_empty_1')],
+             rho: [gnum('rho_cyc_0'), gnum('rho_cyc_1')],
              c_sample: [gnum('c_cyc_0'), gnum('c_cyc_1')] },
     butanol: { rho_de45: [gnum('rho_but_0'), gnum('rho_but_1')],
                n: gnum('n_but') },
@@ -222,16 +226,19 @@ function solventColLabel() {
 function renderSolutions() {
   const tbl = $('solTable');
   const rows = (DATA && DATA.solutions) || [];
+  const legacyCe = (DATA && DATA.c_empty) || [];
   let html = '<thead><tr><th>#</th><th>正丁醇质量 /g</th>' +
     '<th>' + solventColLabel() + '</th>' +
+    '<th>C′空₁</th><th>C′空₂</th>' +
     '<th>C′样₁</th><th>C′样₂</th>' +
     '<th>ρ₁ /(g·cm⁻³)</th><th>ρ₂ /(g·cm⁻³)</th><th></th></tr></thead><tbody>';
   if (!rows.length) {
     // 空表 = 首屏正常状态。占位行**不带 data-row**，readData() 只收
     // tr[data-row]，所以它不会被当成一组溶液提交上去。
-    html += '<tr><td class="hint" colspan="8">' + esc(EMPTY_HINT) + '</td></tr>';
+    html += '<tr><td class="hint" colspan="10">' + esc(EMPTY_HINT) + '</td></tr>';
   }
   rows.forEach((r, i) => {
+    const ce = r.c_empty || legacyCe;
     const cs = r.c_sample || [];
     html += '<tr data-row="' + i + '"><td>' + (i + 1) + '</td>' +
       '<td><input type="number" step="any" data-f="0" value="' +
@@ -239,10 +246,14 @@ function renderSolutions() {
       '<td><input type="number" step="any" data-f="1" value="' +
       (r.m_solvent == null ? '' : esc(r.m_solvent)) + '"></td>' +
       '<td><input type="number" step="any" data-f="2" value="' +
-      (cs[0] == null ? '' : esc(cs[0])) + '"></td>' +
+      (ce[0] == null ? '' : esc(ce[0])) + '"></td>' +
       '<td><input type="number" step="any" data-f="3" value="' +
+      (ce[1] == null ? '' : esc(ce[1])) + '"></td>' +
+      '<td><input type="number" step="any" data-f="4" value="' +
+      (cs[0] == null ? '' : esc(cs[0])) + '"></td>' +
+      '<td><input type="number" step="any" data-f="5" value="' +
       (cs[1] == null ? '' : esc(cs[1])) + '"></td>' +
-      nCells(_rhoList(r.rho), 4, 2) +
+      nCells(_rhoList(r.rho), 6, 2) +
       '<td><button class="btn mini" data-del="' + i + '">删</button></td></tr>';
   });
   tbl.innerHTML = html + '</tbody>';
@@ -356,10 +367,13 @@ async function loadFiles(dir) {
 /** 把服务端解析出来的 rows 合并进当前数据（与浏览器上传同一套字段）。 */
 function applyImportedRows(rows, source) {
   DATA = DATA || {};
+  const oldSols = DATA.solutions || [];
+  const legacyCe = DATA.c_empty || [];
   if (rows.solutions && rows.solutions.length) {
-    DATA.solutions = rows.solutions.map((x) => ({
+    DATA.solutions = rows.solutions.map((x, i) => ({
       m_butanol: x.m_butanol !== undefined ? x.m_butanol : x.m1,
       m_solvent: x.m_solvent !== undefined ? x.m_solvent : x.m2,
+      c_empty: (oldSols[i] && oldSols[i].c_empty) || legacyCe,
       rho: x.rho, c_sample: x.c_sample || [],
     }));
   }
@@ -686,11 +700,14 @@ async function importFile() {
     });
     const rows = r.rows;
     DATA = DATA || {};
+    const oldSols = DATA.solutions || [];
+    const legacyCe = DATA.c_empty || [];
     if (rows.solutions && rows.solutions.length) {
-      DATA.solutions = rows.solutions.map((x) => ({
+      DATA.solutions = rows.solutions.map((x, i) => ({
         m_butanol: x.m_butanol !== undefined ? x.m_butanol : x.m1,
-      m_solvent: x.m_solvent !== undefined ? x.m_solvent : x.m2,
-      rho: x.rho, c_sample: x.c_sample || [],
+        m_solvent: x.m_solvent !== undefined ? x.m_solvent : x.m2,
+        c_empty: (oldSols[i] && oldSols[i].c_empty) || legacyCe,
+        rho: x.rho, c_sample: x.c_sample || [],
       }));
     }
     if (rows.cyclo) {
@@ -712,7 +729,7 @@ function addRow() {
   // （旧版空行会被 readData 滤掉，表现为「只剩一行空白时点加行没反应」）。
   const d = readData();
   d.solutions.push({ m_butanol: null, m_solvent: null,
-    c_sample: [null, null], rho: [null, null] });
+    c_empty: [null, null], c_sample: [null, null], rho: [null, null] });
   DATA = d;
   renderSolutions();
 }

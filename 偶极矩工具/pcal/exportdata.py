@@ -90,16 +90,18 @@ def _inputs(an):
         return inp
     sols = []
     for s in an.get('solutions') or []:
+        ce = [s.get('c_empty')] if _isnum(s.get('c_empty')) else []
         sols.append({'m_butanol': _mass_pair(s, 'm_butanol', 'm1'),
                      'm_solvent': _mass_pair(s, 'm_solvent', 'm2'),
+                     'c_empty': ce,
                      'c_sample': [s.get('c_mean')], 'rho': s.get('rho')})
     py = an.get('pycno') or {}
     cyc = [an.get('c_cyc')] if _isnum(an.get('c_cyc')) else []
     emp = [an.get('c_empty')] if _isnum(an.get('c_empty')) else []
     return {
         'T': an.get('T_c'),
-        'c_empty': emp,
-        'cyclo': {'c_sample': cyc, 'rho': an.get('rho_cyc_measured')},
+        'cyclo': {'c_empty': emp, 'c_sample': cyc,
+                  'rho': an.get('rho_cyc_measured')},
         'solutions': sols,
         'butanol': {'rho_de45': an.get('rhoB_de45'), 'n': an.get('n_d')},
         'pycno': {'m0': py.get('m0'), 'mw': py.get('mw'), 'mB': py.get('mB')},
@@ -173,7 +175,8 @@ def _sheet_info(an):
         # ---- 原始实测（data）：注意这些属于 data 不属于 config，
         #      放错边会被 server._coerce 的白名单丢掉、静默不生效。
         ['实验温度 T /℃', _num(inp.get('T'), 2)],
-        ['C′空 /pF', _join(inp.get('c_empty'), 3)],
+        ['环己烷 C′空 /pF',
+         _join((cyc or {}).get('c_empty') or inp.get('c_empty'), 3)],
         ['环己烷 ρ /(g·cm⁻³)', _join((cyc or {}).get('rho'), 6)],
         ['环己烷 C′样 /pF', _join((cyc or {}).get('c_sample'), 3)],
         ['正丁醇 ρ(DE45) /(g·cm⁻³)', _join(but.get('rho_de45'), 6)],
@@ -197,11 +200,12 @@ def _sheet_info(an):
 
 
 def _counts(an):
-    """平行列数 (电容, 密度)：**由数据的最大读数个数决定，一律不写死**。"""
+    """平行列数 (C′样, 密度, C′空)：**由数据的最大读数个数决定，一律不写死**。"""
     sols = _inputs(an).get('solutions') or []
     n_c = max([len(_as_list(s.get('c_sample'))) for s in sols] + [1])
+    n_ce = max([len(_as_list(s.get('c_empty'))) for s in sols] + [1])
     n_rho = max([len(_as_list(s.get('rho'))) for s in sols] + [1])
-    return n_c, n_rho
+    return n_c, n_rho, n_ce
 
 
 def rho_headers(n):
@@ -219,9 +223,13 @@ def solvent_header(an):
 
 
 def solution_headers(an):
-    """溶液数据表头（**平行列数由数据的最大读数个数决定，不写死**）。"""
-    n_c, n_rho = _counts(an)
+    """溶液数据表头（**平行列数由数据的最大读数个数决定，不写死**）。
+
+    C′空 与 C′样 成对：每组溶液测量后吹干电容池各有一个 C′空 读数。
+    """
+    n_c, n_rho, n_ce = _counts(an)
     return (['#', '正丁醇质量 /g', solvent_header(an)]
+            + ['C′空%d /pF' % (k + 1) for k in range(n_ce)]
             + ['C′样%d /pF' % (k + 1) for k in range(n_c)]
             + rho_headers(n_rho)
             + ['x（算出）', 'ε（算出）'])
@@ -235,12 +243,16 @@ def _sheet_solutions(an):
     写出去只会污染表格。行号沿用分析结果的原始编号，与界面一致。
     """
     inp = _inputs(an).get('solutions') or []
-    n_c, n_rho = _counts(an)
+    n_c, n_rho, n_ce = _counts(an)
     rows = []
     for i, s in enumerate(an.get('solutions') or [], 1):
         if not s.get('filled', True):
             continue
         raw = inp[i - 1] if i - 1 < len(inp) else {}
+        ce = _as_list(raw.get('c_empty'))
+        if not ce and _isnum(s.get('c_empty')):
+            ce = [s['c_empty']]
+        ce = ce + [None] * (n_ce - len(ce))
         cs = _as_list(raw.get('c_sample'))
         if not cs and _isnum(s.get('c_mean')):
             cs = [s['c_mean']]
@@ -251,6 +263,7 @@ def _sheet_solutions(an):
         rows.append([s.get('no', i),
                      _num(_mass_of(raw, s, 'm_butanol', 'm1'), 4),
                      _num(_mass_of(raw, s, 'm_solvent', 'm2'), 4)]
+                    + [_num(v, 3) for v in ce[:n_ce]]
                     + [_num(v, 3) for v in cs[:n_c]]
                     + [_num(v, 6) for v in rr[:n_rho]]
                     + [_num(s.get('x'), 6), _num(s.get('eps'), 5)])
