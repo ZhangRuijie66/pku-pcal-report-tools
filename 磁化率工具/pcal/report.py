@@ -23,10 +23,11 @@ import os
 
 import numpy as np
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import parse_xml
 from docx.shared import Cm
 
 from . import plotting
-from .docxkit import ReportBuilder
+from .docxkit import ReportBuilder, W_NS
 from . import report_check
 from .sigfig import k, pm, pct, sci, sci_pm
 
@@ -96,6 +97,18 @@ def _g4(v):
     except (TypeError, ValueError):
         return DASH
     return '%.4f' % v
+
+
+def _bcell(v):
+    """附录 B₀ 读数格：保留原始有效位写法，空值/非数印 '—'。"""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return DASH
+    try:
+        if not np.isfinite(float(v)):
+            return DASH
+    except (TypeError, ValueError):
+        return DASH
+    return str(v).strip()
 
 
 def _num(v, nd):
@@ -318,14 +331,15 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
                 _num(T_K, 2) + ' K' if T_K is not None else '—',
                 ' 4.1 节' if lite else ' 4.2 节')])
 
-    headers = ['组别', '0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓']
+    headers = ['组别'] + [[(h, {})] for h in
+                          ('0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓')]
     rows = [[_label(r)] + [_g4(v) for v in (list(r['m']) + [None] * 6)[:6]]
             for r in _report_rows(analysis)]
     rb.caption('表1  各样品磁天平测量原始数据（m / g）')
     rb.table(headers, rows, widths_cm=[3.8, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0])
     rb.para(['注：上行支为 0 A → 3 A → 4 A，下行支为 4.5 A 停留后 4 A → 3 A → 0 A。'
-             '各电流下的磁感应强度 ', ('t', 'B_{0}', ITALIC),
-             '（mT）随原始记录保存在数据文件中；比值法中标定与样品在同一电流下'
+             '各电流下记录的磁感应强度 ', ('t', 'B_{0}', ITALIC),
+             ' 实测值见附录表 A1；比值法中标定与样品在同一电流下'
              '测量，', ('t', 'B_{0}', ITALIC), ' 在 Δ', ('t', 'm', ITALIC),
              ' 之比中约去。'],
             indent_chars=0)
@@ -483,6 +497,22 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     rb.para(['[1] 杨文治. 物理化学实验技术[M]. 北京: 北京大学出版社, 1992: 159-183.'])
     rb.para(['[2] 徐光宪, 王祥云. 物质结构(第2版)[M]. 北京: 高等教育出版社, 1987: 457.'])
     rb.para(['[3] 游效曾. 结构分析导论[M]. 北京: 科学出版社, 1980: 328-355.'])
+
+    # ---- 附录：B₀（磁感应强度）实测读数，与正文表 1 逐行对应
+    rb.heading('附录', 1, page_break_before=True)
+    rb.para(['各组在各励磁电流下记录的磁感应强度 ', ('t', 'B_{0}', ITALIC),
+             ' 实测读数列于表 A1，与正文表 1 的称量数据逐行对应（单位 mT）。'])
+    b_headers = ['组别'] + [[(h, {})] for h in
+                            ('0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓')]
+    b_rows = [[_label(r)] + [_bcell(v) for v in
+                             (list(r.get('B') or []) + [None] * 6)[:6]]
+              for r in _report_rows(analysis)]
+    pcap = rb.caption('  各组磁感应强度实测读数（单位 mT）')
+    pcap._p.insert(1, parse_xml(
+        '<w:r %s><w:rPr><w:b/><w:sz w:val="21"/></w:rPr><w:t>表A1</w:t></w:r>' % W_NS))
+    rb.table(b_headers, b_rows,
+             widths_cm=[3.8, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0])
+    log('附录表 A1 已生成')
 
     # ---- 保存
     rb.save(out_path)

@@ -25,6 +25,31 @@ class MagneticFormatTests(unittest.TestCase):
         self.assertEqual(res['by_sample']['未知样'][5.0]['count'], 2)
         self.assertIsInstance(res['by_sample']['未知样'][5.0]['n'], dict)
 
+    def test_appendix_b0_table_matches_raw_readings(self):
+        import docx
+        from unittest import mock
+        srv = support.load_module('磁化率工具', 'server')
+        rep = support.load_module('磁化率工具', 'report')
+        mag = support.load_module('磁化率工具', 'magnetic')
+        data = mag.sample_data()
+        cfg = dict(srv.default_config(), report_version='lite', student_name='测',
+                   student_id='0', group='1', group_no='1', date='d',
+                   room_temp=21.7, pressure=101.3)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = str(Path(tmp) / 'a.docx')
+            with mock.patch.object(rep, 'INTRO_IMG', ''):
+                rep.build_report(srv.run_analysis(data, cfg), cfg, out,
+                                 str(Path(tmp) / 'f'), srv.TEMPLATE)
+            doc = docx.Document(out)
+            texts = [p.text for p in doc.paragraphs]
+            self.assertIn('附录', texts)
+            self.assertTrue(any(t.startswith('表A1') for t in texts))
+            tb = doc.tables[-1]
+            self.assertEqual(len(tb.columns), 7)
+            # 第 2 行（空管）第 2 格应为 0 A 下的 B₀ 实测值 4.2
+            self.assertEqual(tb.rows[1].cells[1].text, '4.2')
+            self.assertEqual(tb.rows[1].cells[2].text, '206.0')
+
     def test_chi_m_plot_clean_ticks_and_unit_scale(self):
         import matplotlib.pyplot as plt
         plotting = support.load_module('磁化率工具', 'plotting')
