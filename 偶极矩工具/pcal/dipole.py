@@ -186,7 +186,7 @@ MASS_MODES = ('total', 'cyclohexane')
 MASS_MODE_LABEL = {'total': '溶液总质量', 'cyclohexane': '环己烷质量'}
 
 #: 报告版本：'full' 完整版（含 4 讨论与结论全部小节）；
-#: 'lite' 简写版（不单列讨论，4 只有「实验结果 + 实验结论」，
+#: 'lite' 简写版（4 讨论与结论：4.1 讨论 + 4.2 结论，讨论不省略），
 #: 绪论课第 39 页说明简写版的讨论部分不要求写、该部分成绩按满分计）。
 REPORT_VERSIONS = ('full', 'lite')
 REPORT_VERSION_LABEL = {'full': '完整版', 'lite': '简写版'}
@@ -641,9 +641,13 @@ def analyze(data, cfg=None):
     b, s_b = rho_fit['slope'], rho_fit['sigma_slope']
     rho1, s_rho1 = rho_fit['intercept'], rho_fit['sigma_intercept']
 
-    # ---- 比重瓶
+    # ---- 比重瓶（温度未单独记录时水密度按实验温度 T_c 取，保持默认数值不变）
     py = data['pycno']
-    rho_w = water_density(T_c)
+
+    rho_temp = _num(cfg.get('rho_temp_C'))
+    pykno_temp = _num(cfg.get('pykno_temp_C'))
+    T_py = pykno_temp if pykno_temp is not None else T_c
+    rho_w = water_density(T_py)
     mB, m0 = _f(py['mB']), _f(py['m0'])
     mw = _f(_mean(py['mw']))
     rhoB_pyc = _div(mB - m0, mw - m0) * rho_w
@@ -793,6 +797,7 @@ def analyze(data, cfg=None):
         'a': a, 's_a': s_a, 'eps1': eps1, 's_eps1': s_eps1,
         'b': b, 's_b': s_b, 'rho1': rho1, 's_rho1': s_rho1,
         'rho_w': rho_w, 'rhoB_pyc': rhoB_pyc, 'rhoB_de45': rhoB_de45,
+        'rho_temp': rho_temp, 'pykno_temp': pykno_temp, 'T_py': T_py,
         'E_r_pyc': E_r_pyc, 'pycno': py,
         'A': A, 's_A': s_A, 'B': B, 's_B': s_B, 'C': C, 's_C': s_C,
         'P_inf': P_inf, 's_P': s_P, 'terms_P': terms_P,

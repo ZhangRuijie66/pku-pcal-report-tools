@@ -106,7 +106,15 @@ def _coerce(cfg, payload):
         if key not in base:
             continue
         ref = base[key]
-        if isinstance(ref, bool):
+        if key in ('rho_temp_C', 'pykno_temp_C'):
+            if value in (None, ''):
+                cfg[key] = None
+            else:
+                try:
+                    cfg[key] = float(value)
+                except (TypeError, ValueError):
+                    cfg[key] = None
+        elif isinstance(ref, bool):
             cfg[key] = bool(value)
         elif isinstance(ref, (int, float)) and not isinstance(ref, bool):
             try:

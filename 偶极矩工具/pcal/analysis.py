@@ -60,14 +60,15 @@ def default_config():
         # 溶液称量第二项是什么：'total' 溶液总质量（默认）/ 'cyclohexane' 环己烷质量
         'mass_mode': 'total',
         # 报告版本：'full' 完整版（默认）/ 'lite' 简写版
-        # （绪论课第 39 页：偶极矩、磁化率两个实验一个交完整版一个交简写版；
-        #   简写版不单列「讨论与结论」，讨论部分不要求写，该部分成绩按满分计）
+        # （绪论课第 39 页两实验一简一全；老师批注要求两版第 4 节均为「讨论与结论」且含实质讨论）
         'report_version': 'full',
         'lit_mu': dipole.LIT_MU,     # 正丁醇偶极矩文献值 / D
         'sigma_n': 0.0002,           # 折射率的不确定度（假设值）
         'sigma_rho2': 0.00002,       # 正丁醇密度的不确定度（假设值）
         'sigma_c_check': 0.01,       # 4.1.1 电容误差假设 / pF
         'sigma_T_check': 1.0,        # 4.1.2 温度波动假设 / ℃
+        'rho_temp_C': None,          # DE45 密度计槽温 / ℃（未记录留 None）
+        'pykno_temp_C': None,        # 比重瓶测量温度 / ℃（未记录留 None，水密度按 T 取）
         'P_atom_frac': dipole.P_ATOM_FRAC,   # 4.1.3 原子极化度占比
         'report_title': '稀溶液法测定极性分子的偶极矩',
     }
@@ -77,6 +78,7 @@ PERSIST_KEYS = (
     'student_name', 'student_id', 'group', 'group_no', 'date',
     'room_temp', 'pressure', 'data_dir', 'M_cyclohexane', 'M_butanol', 'mass_mode', 'report_version', 'lit_mu',
     'sigma_n', 'sigma_rho2', 'sigma_c_check', 'sigma_T_check', 'P_atom_frac',
+    'rho_temp_C', 'pykno_temp_C',
 )
 
 

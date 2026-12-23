@@ -36,10 +36,9 @@ MOLAR_MASS = {
     '未知样': 0,            # 由用户输入
 }
 
-#: 报告版本：'full' 完整版（4 结果与讨论：实验结果 / 实验讨论 / 实验结论）；
-#: 'lite' 简写版（4 结果与结论：实验结果末尾一段简短讨论 + 实验结论，
-#: 不单列讨论小节。绪论课第 39 页：偶极矩、磁化率两个实验一个交完整版
-#: 一个交简写版；简写版讨论部分不要求写，该部分成绩按满分计）。
+#: 报告版本：'full' 完整版（4 讨论与结论：4.1 实验结果 / 4.2 实验讨论 / 4.3 实验结论）；
+#: 'lite' 简写版（4 讨论与结论：4.1 讨论 / 4.2 结论。按老师批改讨论不可省略，
+#: 与偶极矩同一口径）。
 REPORT_VERSIONS = ('full', 'lite')
 REPORT_VERSION_LABEL = {'full': '完整版', 'lite': '简写版'}
 
@@ -470,7 +469,7 @@ def process_all(data_dict, temp_C=None):
                 continue
             if not any(v is not None for r in group for v in r['m']):
                 continue
-            avg = {'n': len(group), 'runs': [r['run'] for r in group],
+            avg = {'count': len(group), 'runs': [r['run'] for r in group],
                    'chi_mass': {}, 'chi_m': {}, 'mu': {}, 'n': {},
                    'rsd': {}}
             for I in UP_IDX:

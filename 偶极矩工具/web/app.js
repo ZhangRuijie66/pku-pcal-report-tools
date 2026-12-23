@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const COVER_FIELDS = ['student_name', 'student_id', 'group', 'group_no',
   'date', 'room_temp', 'pressure'];
 const COND_FIELDS = ['M_cyclohexane', 'M_butanol', 'lit_mu', 'sigma_n', 'sigma_rho2',
-  'sigma_c_check', 'sigma_T_check'];
+  'sigma_c_check', 'sigma_T_check', 'rho_temp_C', 'pykno_temp_C'];
 /* 下拉框类的字符串配置：mass_mode 决定溶液第二项称量是什么，
    report_version 决定出完整版还是简写版报告（绪论课第 39 页）。 */
 const CHOICE_FIELDS = ['mass_mode', 'report_version'];

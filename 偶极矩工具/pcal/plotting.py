@@ -2,9 +2,12 @@
 """偶极矩实验的绘图（复刻课程软件样式）。"""
 from __future__ import annotations
 
+import decimal
+
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib import ticker as mticker
 import numpy as np
 
 DPI = 600
@@ -43,6 +46,18 @@ def _empty_figure(xlabel='', ylabel='', text='暂无数据（待输入）'):
     return fig
 
 
+def _set_clean_ticks(axis, ticks):
+    """给定刻度值统一小数位：所有刻度小数位一致并保留末尾 0（老师批注：坐标有效数字）。"""
+    if len(ticks) < 2:
+        return
+    nd = 0
+    for v in ticks:
+        d = decimal.Decimal('%.10g' % float(v))
+        nd = max(nd, max(0, -d.as_tuple().exponent))
+    axis.set_ticks(ticks)
+    axis.set_ticklabels(['%.*f' % (nd, float(t)) for t in ticks])
+
+
 def _fit_figure(xs, ys, fit, xlabel, ylabel):
     """散点 + 拟合直线。
 
@@ -65,21 +80,33 @@ def _fit_figure(xs, ys, fit, xlabel, ylabel):
         return _empty_figure(xlabel, ylabel)
     ax.plot(xf, yf, 'o', color=C_DATA, markersize=5.5 * REPORT_SCALE,
             zorder=3, label='实验点')
-    pad_x = max(0.004, (xf.max() - xf.min()) * 0.08)
-    pad_y = max(0.01, (yf.max() - yf.min()) * 0.10)
+    span_x = float(xf.max() - xf.min())
+    pad_x = span_x * 0.08 if span_x > 0 else max(abs(float(xf.max())) * 0.05, 0.01)
     xx = np.linspace(xf.min() - pad_x, xf.max() + pad_x, 80)
-    lo, hi = yf.min(), yf.max()
+    lo, hi = float(yf.min()), float(yf.max())
     line_ok = np.isfinite([fit['slope'], fit['intercept']]).all()
     if line_ok:
         yy = fit['slope'] * xx + fit['intercept']
         ax.plot(xx, yy, color=C_FIT, linewidth=1.5 * REPORT_SCALE,
                 zorder=2, label='线性拟合')
-        lo = min(lo, yy.min())
-        hi = max(hi, yy.max())
-    ax.set_ylim(lo - pad_y, hi + pad_y)
-    # 横轴范围交给 autoscale（与改动前一致：原来画了拟合线，autoscale 覆盖
-    # xx 的范围）。这里不写 set_xlim——autoscale 会在数据范围外再留一圈边距，
-    # 手动 set_xlim 反而把图裁窄了（报告里的图会变形）。
+        lo = min(lo, float(yy.min()))
+        hi = max(hi, float(yy.max()))
+    span_y = hi - lo
+    # 边距按数据自身跨度比例给，不设 0.01 这类绝对下限（否则 ρ 跨度 0.002
+    # 时 y 轴会被撑成 0.765–0.785，数据全挤在中间，老师批「坐标范围」）。
+    pad_y = span_y * 0.14 if span_y > 0 else max(abs(hi) * 1e-4, 1e-6)
+    x_lo, x_hi = float(xx.min()), float(xx.max())
+    y_lo, y_hi = lo - pad_y, hi + pad_y
+    ax.set_xlim(x_lo, x_hi)
+    ax.set_ylim(y_lo, y_hi)
+    _set_clean_ticks(ax.xaxis, [
+        t for t in mticker.MaxNLocator(
+            nbins=5, steps=[1, 2, 2.5, 5, 10]).tick_values(x_lo, x_hi)
+        if x_lo <= t <= x_hi])
+    _set_clean_ticks(ax.yaxis, [
+        t for t in mticker.MaxNLocator(
+            nbins=5, steps=[1, 2, 2.5, 5, 10]).tick_values(y_lo, y_hi)
+        if y_lo <= t <= y_hi])
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.legend(fontsize=13 * REPORT_SCALE, loc='upper left')

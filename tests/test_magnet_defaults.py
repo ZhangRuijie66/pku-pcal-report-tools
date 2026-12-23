@@ -21,9 +21,8 @@
       m/B 空位保留 None、字符串读数不被折成 float（不丢末尾 0）；
   (h) 半填数据（有行缺标定链读数）过报告不崩，表 3/表 4 留 '—'；
   (i) 报告版本 report_version（绪论课第 39 页：磁化率一个交完整版一个交
-      简写版，简写版讨论按满分计）：默认 'full'、进白名单、随
-      run_analysis 带出；简写版第 4 节为「结果与结论」（不单列讨论），
-      完整版小节树不变，两版表/图号连续无断号。
+      简写版；按老师批注第 4 节统一为「讨论与结论」并含实质讨论）：
+      默认 'full'、进白名单、随 run_analysis 带出，两版表/图号连续无断号。
 
 回归基准 `磁化率工具/run.py --test` 直接调 sample_data，不走服务器回退。
 """
@@ -440,11 +439,10 @@ class MagnetDefaultDataTests(unittest.TestCase):
         self.assertEqual(s['config']['report_version'], 'lite')
 
     def test_lite_report_section_tree(self):
-        """简写版 4 = 结果与结论（4.1 实验结果 / 4.2 实验结论），不单列讨论；
+        """按老师批改：两版第 4 节统一为「4 讨论与结论」，简写版 4.1 讨论 / 4.2 结论。
 
-        完整版章节树与改动前一致（4.1/4.2/4.3 连续）。两版表 1~4、图 1~4
-        编号都连续无断号；3.1 里指向讨论的「见 4.2 节」在简写版改指
-        「4.1 节末段」，不留悬空引用。
+        完整版为 4.1 实验结果 / 4.2 实验讨论 / 4.3 实验结论。两版表 1~4、图 1~4
+        编号都连续无断号；3.1 指向讨论的交叉引用同步指向 4.1 / 4.2 节，不留悬空引用。
         """
         from unittest import mock
         import docx
@@ -452,10 +450,10 @@ class MagnetDefaultDataTests(unittest.TestCase):
         data = self.mag.sample_data()
         with tempfile.TemporaryDirectory() as tmp:
             for ver, expect, forbid in (
-                ('full', ('4 结果与讨论', '4.1 实验结果', '4.2 实验讨论',
-                          '4.3 实验结论'), ('4 结果与结论', '4.2 实验结论')),
-                ('lite', ('4 结果与结论', '4.1 实验结果', '4.2 实验结论'),
-                 ('4 结果与讨论', '4.2 实验讨论', '4.3 实验结论')),
+                ('full', ('4 讨论与结论', '4.1 实验结果', '4.2 实验讨论',
+                          '4.3 实验结论'), ('4 结果与结论', '4.2 结论')),
+                ('lite', ('4 讨论与结论', '4.1 讨论', '4.2 结论'),
+                 ('4 结果与结论', '4.2 实验结论', '4.2 实验讨论', '4.3 实验结论')),
             ):
                 cfg = dict(self.server.default_config(), report_version=ver, **COVER)
                 an = self.server.run_analysis(data, cfg)
@@ -479,10 +477,10 @@ class MagnetDefaultDataTests(unittest.TestCase):
                     seq = [int(c[1]) for c in caps if c.startswith(kind)]
                     self.assertEqual(seq, [1, 2, 3, 4],
                                      '%s 版 %s 号断档：%r' % (ver, kind, seq))
-                # 讨论指向：完整版「见 4.2 节」、简写版「见 4.1 节末段」
+                # 讨论指向：完整版「见 4.2 节」、简写版「见 4.1 节」
                 joined = '\n'.join(texts)
                 if ver == 'lite':
-                    self.assertIn('见4.1节末段', joined.replace(' ', ''))
+                    self.assertIn('见4.1节', joined.replace(' ', ''))
                 else:
                     self.assertIn('见4.2节', joined.replace(' ', ''))
 

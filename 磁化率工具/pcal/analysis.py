@@ -127,7 +127,8 @@ def format_results(results):
             a = hs.get(h)
             if not a:
                 continue
-            lines.append(f"  {h:g} cm（{a['n']} 次）：")
+            cnt = a.get('count') or len(a.get('runs') or [])
+            lines.append(f"  {h:g} cm（{cnt} 次）：")
             for I in magnetic.UP_IDX:
                 chi = a['chi_mass'].get(I)
                 if chi is None:

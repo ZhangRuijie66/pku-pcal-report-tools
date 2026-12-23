@@ -6,11 +6,14 @@
 """
 from __future__ import annotations
 
+import decimal
+import math
 import os
 
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib import ticker as mticker
 import numpy as np
 
 DPI = 600
@@ -40,6 +43,21 @@ def _style_axes(ax):
                    top=False, right=False)
     ax.xaxis.label.set_size(15 * REPORT_SCALE)
     ax.yaxis.label.set_size(15 * REPORT_SCALE)
+
+
+def _clean_axis_ticks(ax, lo, hi, nbins=5):
+    """整洁刻度 + 统一小数位：所有刻度小数位一致（保留末尾 0），与坐标范围匹配。"""
+    loc = mticker.MaxNLocator(nbins=nbins, steps=[1, 2, 2.5, 5, 10])
+    ax.xaxis.set_major_locator(loc)
+    raw = [t for t in loc.tick_values(lo, hi) if lo - 1e-12 <= t <= hi + 1e-12]
+    if len(raw) < 2:
+        return
+    nd = 0
+    for v in raw:
+        d = decimal.Decimal('%.10g' % float(v))
+        nd = max(nd, max(0, -d.as_tuple().exponent))
+    ax.set_xticks(raw)
+    ax.set_xticklabels(['%.*f' % (nd, v) for v in raw])
 
 
 def _dot_plot(names, values, xlabel, save_path, dpi=DPI, colors=None,
@@ -75,11 +93,13 @@ def _dot_plot(names, values, xlabel, save_path, dpi=DPI, colors=None,
     lo = min(0.0, min(values))
     hi = max(0.0, max(values))
     span = hi - lo
-    pad = span * 0.18 if span else 1.0
-    left = lo - (pad if lo < 0 else 0.0)
+    pad = span * 0.10 if span else (abs(hi) * 0.2 or 1.0)
+    left = lo - pad if lo < 0 else -(span * 0.18 if span else pad)
     if empty:
-        left = min(left, -pad * 0.25)
-    ax.set_xlim(left, hi + pad)
+        left = min(left, -pad * 0.4)
+    right = hi + max(pad, span * 0.32 if span else 0.0)
+    ax.set_xlim(left, right)
+    _clean_axis_ticks(ax, left, right)
 
     for xi, yi, value, flag in zip(values, y, values, hollow):
         label = '0' if flag else fmt.format(value)
@@ -96,16 +116,24 @@ def _dot_plot(names, values, xlabel, save_path, dpi=DPI, colors=None,
 
 
 def plot_molar_susceptibility(chart_data, save_path, title=None, dpi=DPI):
-    """各样品摩尔磁化率横向散点图（χ_m 为负的点用灰色）。"""
+    """各样品摩尔磁化率横向散点图（χ_m 为负的点用灰色）。
+
+    横轴量级按最大 |χ_m| 自动选取（保证数值落在 1~10 量级），避免把 10⁻⁸
+    量级的量画在 10⁻⁶ 刻度轴上出现 0.018 / -0.005 这类别扭刻度。
+    """
     rows = [d for d in chart_data if d.get('chi_m') is not None]
     if not rows:
         return
     names = [d['name'] for d in rows]
-    values = [d['chi_m'] * 1e6 for d in rows]
+    raw = [d['chi_m'] for d in rows]
+    m = max(abs(v) for v in raw) or 1e-8
+    exp = int(math.floor(math.log10(m)))
+    scale = 10.0 ** exp
+    values = [v / scale for v in raw]
     colors = [C_POS if v >= 0 else C_NEG for v in values]
-    _dot_plot(names, values,
-              r'$\chi_m\ /\ (10^{-6}\ \mathrm{m^3\cdot mol^{-1}})$',
-              save_path, dpi=dpi, colors=colors, fmt='{:.3f}',
+    xlabel = r'$\chi_m\ /\ (10^{%d}\ \mathrm{m^3\cdot mol^{-1}})$' % exp
+    _dot_plot(names, values, xlabel,
+              save_path, dpi=dpi, colors=colors, fmt='{:.2f}',
               zero_line=True)
 
 
@@ -126,7 +154,7 @@ def plot_magnetic_moment(chart_data, save_path, title=None, dpi=DPI):
     _dot_plot(names, values, r'$\mu$ / $\mu_{\mathrm{B}}$',
               save_path, dpi=dpi,
               colors=[C_NEG if h else C_MU for h in hollow],
-              fmt='{:.3f}', hollow=hollow,
+              fmt='{:.2f}', hollow=hollow,
               zero_label='反磁性样品（μ=0）')
 
 
@@ -147,7 +175,7 @@ def plot_unpaired_electrons(chart_data, save_path, title=None, dpi=DPI):
     _dot_plot(names, values, '未成对电子数 n',
               save_path, dpi=dpi,
               colors=[C_NEG if h else C_N for h in hollow],
-              fmt='{:.2f}', hollow=hollow,
+              fmt='{:.1f}', hollow=hollow,
               zero_label='反磁性样品（n=0）')
 
 

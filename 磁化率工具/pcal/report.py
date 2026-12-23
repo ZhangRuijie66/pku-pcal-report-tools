@@ -9,10 +9,10 @@
       3.1 实验数据记录
       3.2 莫尔盐标定
       3.3 各样品磁化率计算
-    4 结果与讨论（完整版）
+    4 讨论与结论（完整版）
       4.1 实验结果 / 4.2 实验讨论 / 4.3 实验结论
-    4 结果与结论（简写版，绪论课第 39 页：讨论部分不要求写、按满分计）
-      4.1 实验结果（末尾一段简短讨论）/ 4.2 实验结论
+    4 讨论与结论（简写版）
+      4.1 讨论 / 4.2 结论
     参考文献
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from docx.shared import Cm
 from . import plotting
 from .docxkit import ReportBuilder
 from . import report_check
-from .sigfig import k, pm, sci, sci_pm
+from .sigfig import k, pm, pct, sci, sci_pm
 
 ITALIC = {'italic': True}
 TITLE = '磁化率的测定'
@@ -221,21 +221,21 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             continue
         abs_segs += [
             '实验测得%s的摩尔磁化率为 ' % name,
-            ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m']), ' m^{3}·mol^{-1}',
+            ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m'], 2), ' m^{3}·mol^{-1}',
         ]
         if s['mu'] is None:
             abs_segs.append('，为反磁性物质，无永久磁矩、未成对电子数为 0。')
         else:
-            abs_segs += ['，分子磁矩为 ', '%.3f' % s['mu'], *MU_B_SEGS,
+            abs_segs += ['，分子磁矩为 ', '%.2f' % s['mu'], *MU_B_SEGS,
                          '，未成对电子数约为 %.1f。' % s['n']]
     _u = samples.get('未知样') or {}
     chi_u = _u.get('chi_mass')
     if chi_u is not None:
-        abs_segs += ['未知样的比磁化率为 ', sci(chi_u), ' m^{3}·kg^{-1}']
+        abs_segs += ['未知样的比磁化率为 ', sci(chi_u, 2), ' m^{3}·kg^{-1}']
         rsd = _u.get('rsd')
         if rsd is not None:
-            abs_segs.append('（全部 %d 个数据合并平均，RSD %.2f%%）'
-                            % (_u['count'], rsd * 100))
+            abs_segs.append('（全部 %d 个数据合并平均，RSD %s%%）'
+                            % (_u['count'], pct(rsd * 100)))
         else:
             abs_segs.append('（合并平均）')
         abs_segs.append('，其值为正，属顺磁性物质。' if chi_u > 0
@@ -316,7 +316,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
              '3.00 A 与 4.00 A（下行支受磁滞影响，见%s）。'
              % (_num(T_C, 1) + ' ℃' if T_C is not None else '—',
                 _num(T_K, 2) + ' K' if T_K is not None else '—',
-                ' 4.1 节末段' if lite else ' 4.2 节')])
+                ' 4.1 节' if lite else ' 4.2 节')])
 
     headers = ['组别', '0 A', '3.00 A', '4.00 A', '4.00 A↓', '3.00 A↓', '0 A↓']
     rows = [[_label(r)] + [_g4(v) for v in (list(r['m']) + [None] * 6)[:6]]
@@ -348,7 +348,7 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
     rb.para(['由 ',
              ('m', r'\chi_{\text{莫}} = \frac{9500 \times 10^{-9}}{T + 1} \times 4\pi'),
              ' 计算莫尔盐的比磁化率，得 ', ('m', r'\chi_{\text{标}}'), ' = ',
-             ('t', sci(chi_std), {}), ('m', r'\ \text{m}^{3}\cdot\text{kg}^{-1}'),
+             ('t', sci(chi_std, 2), {}), ('m', r'\ \text{m}^{3}\cdot\text{kg}^{-1}'),
              '。'])
     rb.para(['样品按 ', ('m', r'\chi_{\text{样}} = \chi_{\text{标}}\cdot'
                         r'\frac{m_{\text{标}}^{\prime}}{m_{\text{样}}^{\prime}}'
@@ -369,7 +369,8 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
             _num(s.get('mu'), 2),
             _num(s.get('n'), 1),
         ])
-    rb.caption('表3  已知样品的合并平均结果（χ_{m} 单位 10^{−8} m^{3}·mol^{−1}，μ 单位 μ_{B}）')
+    T_txt = _num(T_C, 1) if T_C is not None else DASH
+    rb.caption('表3  已知样品的合并平均结果（测定温度 %s ℃；χ_{m} 单位 10^{−8} m^{3}·mol^{−1}，μ 单位 μ_{B}）' % T_txt)
     rb.table(headers3, rows3, widths_cm=[4.0, 4.5, 3.8, 3.5])
 
     headers4 = ['样品', 'χ（合并平均）', '相对标准偏差', '数据个数']
@@ -379,10 +380,10 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         rows4.append([
             '未知样',
             _scaled(su4.get('chi_mass'), 1e7),
-            ('%.2f%%' % (su4['rsd'] * 100)) if su4.get('rsd') is not None else '—',
+            ('%s%%' % pct(su4['rsd'] * 100)) if su4.get('rsd') is not None else '—',
             str(su4.get('count') or 0),
         ])
-    rb.caption('表4  未知样的合并平均比磁化率（单位 10^{−7} m^{3}·kg^{−1}）')
+    rb.caption('表4  未知样的合并平均比磁化率（测定温度 %s ℃；单位 10^{−7} m^{3}·kg^{−1}）' % T_txt)
     rb.table(headers4, rows4, widths_cm=[3.2, 4.6, 4.4, 3.6])
     log('表3/表4 已生成')
 
@@ -398,105 +399,83 @@ def build_report(analysis, cfg, out_path, plots_dir, template_path,
         rb.figure(plot_paths['n'], caption='图4  各样品未成对电子数', width_cm=13)
         log('图表已生成')
 
-    # ---- 4 结果与讨论（完整版）/ 4 结果与结论（简写版）
-    # 简写版：绪论课第 39 页说明讨论部分不要求写、该部分成绩按满分计，
-    # 不单列「实验讨论」小节；讨论压成 4.1 末尾一段，小节编号仍连续
-    # （4.1 实验结果 → 4.2 实验结论），表号图号不受影响。
-    rb.heading('4 结果与结论' if lite else '4 结果与讨论', 1)
-    rb.heading('4.1 实验结果', 2)
+    # ---- 4 讨论与结论（按老师批改：第 4 节用「讨论与结论」，讨论不省略）
+    rb.heading('4 讨论与结论', 1)
+    rb.heading('4.1 讨论' if lite else '4.1 实验结果', 2)
 
-    # 汇总各样品结果
     for name, s in samples.items():
         if s['chi_m'] is None:
             continue
         if s['mu'] is None:
-            # 反磁性：没有永久磁矩，不能印「0 μ_B」
             rb.para([
                 ('t', name, {}),
                 ' 的摩尔磁化率为 ',
-                ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m']), ' m^{3}·mol^{-1}',
-                '，为反磁性物质，无永久磁矩，未成对电子数为 0。',
+                ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m'], 2), ' m^{3}·mol^{-1}',
+                '，为负值，无永久磁矩，未成对电子数为 0。',
             ])
             continue
         rb.para([
             ('t', name, {}),
             ' 的摩尔磁化率为 ',
-            ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m']), ' m^{3}·mol^{-1}',
-            '，分子磁矩为 ', '%.3f' % s['mu'], *MU_B_SEGS,
+            ('t', 'χ_{m}', ITALIC), ' = ', sci(s['chi_m'], 2), ' m^{3}·mol^{-1}',
+            '，分子磁矩为 ', '%.2f' % s['mu'], *MU_B_SEGS,
             '，未成对电子数约为 ',
             ('t', '%.1f' % s['n'], {}),
             '。'
         ])
 
-    # 未知样没有摩尔质量，只能报比磁化率（全部条件合并平均）
     su = samples.get('未知样') or {}
     if su.get('chi_mass') is not None:
-        seg = ['未知样的比磁化率（5、6 cm 与 3.00、4.00 A 上行全部数据合并平均）为 ',
-               sci(su['chi_mass']), ' m^{3}·kg^{-1}']
+        seg = ['未知样的比磁化率（全部数据合并平均）为 ',
+               sci(su['chi_mass'], 2), ' m^{3}·kg^{-1}']
         if su.get('rsd') is not None:
-            seg += ['，全部 %d 个数据的相对标准偏差为 %.2f%%'
-                    % (su['count'], su['rsd'] * 100)]
-        if su['chi_mass'] > 0:
-            seg.append('。其值为正，说明未知样是顺磁性物质。')
-        else:
-            seg.append('。其值为负，说明未知样是反磁性物质。')
+            seg += ['，全部 %d 个数据的相对标准偏差 RSD 为 %s%%'
+                    % (su['count'], pct(su['rsd'] * 100))]
+        seg.append('。其值为正，呈顺磁性。' if su['chi_mass'] > 0
+                   else '。其值为负，呈反磁性。')
         rb.para(seg)
 
+    # 讨论段落（数据驱动，不写「本节从简/未展开」之类话）
+    fe = samples.get('亚铁氰化钾') or {}
+    fe_chi = fe.get('chi_m')
+    if fe_chi is not None and fe_chi < 0:
+        fe_seg = [
+            '亚铁氰化钾 ', ('t', 'χ_{m}', ITALIC), ' 为负，反磁贡献占主导，'
+            '与其 [Fe(CN)₆]⁴⁻ 低自旋 ', ('t', 'd^{6}', ITALIC),
+            ' 组态（无未成对电子）一致^{[2]}；']
+    else:
+        fe_seg = [
+            '亚铁氰化钾本属低自旋 ', ('t', 'd^{6}', ITALIC),
+            ' 反磁性物质^{[2]}，但其 ', ('t', 'χ_{m}', ITALIC),
+            ' 的合并绝对值很小且平行离散较大，表观符号易受反磁信号弱、'
+            '微量顺磁杂质与称量噪声影响，不宜仅凭接近零的正负号下结论；']
+    disc1 = ([
+        '莫尔盐磁化率已知且稳定，适合作为标准样品标定^{[1]}；标样与样品在同一高度、'
+        '同一电流下比较时磁场分布因子可约去。只取上行支计算：回程经过 4.5 A 停留后'
+        '存在磁滞，下行支与上行支不能合并平均。'] +
+        fe_seg +
+        ['常温下顺磁物质的顺磁贡献远大于反磁贡献^{[3]}，但磁化率接近零时上述判据需谨慎使用。'])
+    disc2 = [
+        '装填高度与密实度会影响样品在磁场中的受力位置与均匀性，因此同一物质在 '
+        '5、6 cm 及不同电流下的单次结果存在分散；把各高度、电流与平行测量合并平均'
+        '可减小偶然偏差，但不能消除装样系统偏差，其 RSD 直接反映测量间的离散程度。'
+        '温度同样不可忽略：标准样磁化率随温度升高而降低，分子磁矩又与绝对温度的平方根'
+        '相关，若各次测量间隔较长、室温明显漂移，温度不一致会混入合并结果，'
+        '故测量时应保持并记录恒温条件。'
+    ]
     if lite:
-        # 简写版：不单列讨论小节，只留一段收束性的简短讨论。
-        rb.para([
-            '以上结果仅作简要说明：本实验以磁化率已知且稳定的莫尔盐为标准样品'
-            '标定，是常用的磁化率标准物质^{[1]}；称量只取上行支——回程（下行支）'
-            '存在磁滞，且受 4.5 A 停留时间的影响，两支行不能取平均。常温下顺磁性'
-            '物质的测量值以顺磁贡献为主^{[3]}；亚铁氰化钾的 ',
-            ('t', 'χ_{m}', ITALIC),
-            ' 为负，说明反磁贡献占主导，与其 [Fe(CN)₆]⁴⁻ 低自旋 ',
-            ('t', 'd^{6}', ITALIC),
-            ' 组态（无未成对电子）一致^{[2]}。同一物质在不同装样高度、电流及'
-            '平行测量间的差异主要来自粉末粗细与密实度重复性的不同，合并平均可'
-            '减小单次测量的偶然偏差。'
-            '本报告按简写版要求从简，未逐项展开误差分析。'
-        ])
-        rb.heading('4.2 实验结论', 2)
+        rb.para(disc1)
+        rb.para(disc2)
+        rb.heading('4.2 结论', 2)
     else:
         rb.heading('4.2 实验讨论', 2)
-        rb.para([
-            '（1）本实验采用莫尔盐作为标准样品标定仪器常数。莫尔盐的磁化率已知且稳定，'
-            '是常用的磁化率标准物质^{[1]}。'
-        ])
-        rb.para([
-            '（2）样品的装填高度和密实度对测量结果有重要影响。装填不均匀会导致磁场中'
-            '样品受力不均匀，引入系统误差。'
-        ])
-        rb.para([
-            '（3）实验过程中应注意保持样品管与磁极的相对位置不变，避免机械振动对称量的影响。'
-        ])
-        rb.para([
-            '（4）对于顺磁性物质，测得的磁化率包含了顺磁和反磁两部分贡献。'
-            '在常温下，顺磁贡献远大于反磁贡献，因此可以近似认为测得的是顺磁磁化率^{[3]}。'
-            '亚铁氰化钾的 ', ('t', 'χ_{m}', ITALIC), ' 为负，说明反磁贡献占主导，'
-            '与其 [Fe(CN)₆]⁴⁻ 低自旋 ', ('t', 'd^{6}', ITALIC),
-            ' 组态（无未成对电子）一致^{[2]}。'
-        ])
-        rb.para([
-            '（5）同一电流下，回程（下行支）的称量值略大于去程（上行支），'
-            '这是磁滞现象：磁畴在外场减弱时保持已有取向，磁化强度滞后于磁场。'
-            '下行支还受 4.5 A 停留时间的影响，因此两支行不能取平均，'
-            '本文只用上行支计算。'
-        ])
-        rb.para([
-            '（6）同一物质在不同装样高度（5、6 cm）、励磁电流（3.00、4.00 A）'
-            '及平行测量下给出的 ', ('t', 'χ_{m}', ITALIC), ' 理论上应当一致；'
-            '实测值之间的分散主要来自手工装填密实度与样品位置的重复性。将上述'
-            '上行支全部数据合并取平均可减小偶然偏差，其相对标准偏差反映了各次'
-            '测量间的离散程度。'
-        ])
+        rb.para(['（1）'] + disc1)
+        rb.para(['（2）'] + disc2)
         rb.heading('4.3 实验结论', 2)
 
     rb.para([
-        '本实验成功测定了莫尔盐、硫酸铜、亚铁氰化钾等物质的磁化率，'
-        '并计算了各样品的摩尔磁化率、分子磁矩和未成对电子数。'
-        '实验结果与理论预期基本吻合，验证了古埃磁天平法的可靠性。'
+        '本实验以莫尔盐标定测定了硫酸铜、亚铁氰化钾与未知样的磁化率，'
+        '结果以合并平均值给出；主要误差来自装样密实度与位置的重复性以及称量波动。'
     ])
 
     # ---- 参考文献
